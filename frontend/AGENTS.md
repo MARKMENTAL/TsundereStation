@@ -16,7 +16,7 @@ SDL2, and loads `swanstation_libretro.so` directly. RetroArch is not required.
 The front-end intentionally stays small:
 
 - TV-sized, controller-friendly launcher, file browser and pause menu.
-- Full-screen Settings, Controller and Memory Card Manager pages; the Controller
+- Full-screen Settings, Controller, Memory Card Manager and Game Collection pages; the Controller
   page is mouse/keyboard only.
 - Save states, memory cards, BIOS management and core options.
 - Memory Card Manager for `.srm`/`.mcd`/`.gme` cards, including DuckStation/RetroArch import and DexDrive conversion.
@@ -128,17 +128,17 @@ is missing, it emits a placeholder. Do not hand-edit generated files in
 
 ## Version and artifact policy
 
-- Current version: **0.3.3**.
+- Current version: **0.4.0**.
 - Do not bump the version for ordinary fixes or documentation changes unless
   explicitly asked.
 - Do not rename the AppImage major/minor path casually. Rebuild the existing
   version in place for fixes.
 - After rebuilding, report the new SHA256 of both
-  `dist/TsundereStation-0.3.3-x86_64.AppImage` and
-  `dist/TsundereStation-0.3.3-aarch64.AppImage`.
+  `dist/TsundereStation-0.4.0-x86_64.AppImage` and
+  `dist/TsundereStation-0.4.0-aarch64.AppImage`.
 - Generated release files use tag `v<version>`, e.g.
-  `TsundereStation-v0.3.3-SHA256SUMS.txt` and
-  `TsundereStation-v0.3.3-release.md`. Upload both AppImages and the checksum
+  `TsundereStation-v0.4.0-SHA256SUMS.txt` and
+  `TsundereStation-v0.4.0-release.md`. Upload both AppImages and the checksum
   file manually; paste the release draft as GitHub release notes.
 - Documentation-only changes do not require rebuilding the AppImage.
 
@@ -147,11 +147,12 @@ is missing, it emits a placeholder. Do not hand-edit generated files in
 | Path | Responsibility |
 | --- | --- |
 | `src/main.rs` | CLI flags, config load, core discovery, eframe window setup, `--selftest` and `--selftest-hw`. |
-| `src/app.rs` | App state, splash, launcher, game view, pause overlay, full-screen Settings/Controller/Memory Card pages, file-browser dialog, fast-forward latch and toasts. |
+| `src/app.rs` | App state, splash, launcher, game view, pause overlay, full-screen Settings/Controller/Memory Card/Collection pages, file-browser dialog, fast-forward latch and toasts. |
 | `src/clipboard.rs` | Process-lifetime arboard clipboard worker for X11/Wayland image copies. |
+| `src/collection.rs` | Persistent game collection, metadata, artwork imports, thumbnails, screenshot matching and ESRB badges. |
 | `src/theme.rs` | Theme catalog parsing, `UiTheme` derivation, contrast engine, theme picker rows, custom window headers. |
 | `src/tv_ui.rs` | Large full-width TV rows and controller hints. |
-| `src/filebrowser.rs` | Built-in file browser for games and BIOS images. |
+| `src/filebrowser.rs` | Built-in file browser for games, BIOS images and collection artwork. |
 | `src/config.rs` | Config schema, XDG paths, legacy migration, core search paths. |
 | `src/memory_card/` | Vendored JAPS1ME card engine and Memory Card Manager UI. |
 | `src/emu.rs` | Emulation worker thread, commands, save states, memory cards and disc swaps. |
@@ -184,7 +185,7 @@ Startup flows roughly like this:
 5. `App::new()` loads the core, loads the theme catalog, applies the selected
    theme, and starts the emulation worker.
 6. `App` renders the splash, launcher, game view, pause overlay, full-screen
-   Settings/Controller/Memory Card pages, and the file-browser dialog.
+   Settings/Controller/Memory Card/Collection pages, and the file-browser dialog.
 
 Emulation runs on a worker thread. Video frames are handed to the egui texture
 through `HostState`; audio goes through the shared SDL callback. Input is mapped
@@ -278,7 +279,7 @@ works with both the software and hardware renderers.
 - Launcher, file-browser and pause-menu rows are full-width and at least 52 px
   tall. Focused rows get a strong outline and controller hints stay visible.
 - Controller navigation covers the launcher, file browser, pause overlay,
-  Settings and Memory Card Manager. The Controller page intentionally ignores
+  Settings, Memory Card Manager and Game Collection. The Controller page intentionally ignores
   controller input so buttons can be tested; it is mouse/keyboard only.
   Player 1 drives menus; Player 2 is game-only. If Player 1 is absent, Player 2
   can drive the UI as a fallback. Text entry (Settings search, source paths,
@@ -315,6 +316,21 @@ works with both the software and hardware renderers.
 - The Memory Card Manager opens from the launcher and uses the same custom
   accent header as Settings. Keep one outer scroll area for its details pane;
   nesting save-list and detail scroll areas makes lower controls unreliable.
+- The Game Collection is a full-screen 5×5 paged grid. Every successful launch
+  records the game in `collection.toml`; the existing last/recent games migrate
+  exactly once, tracked by `history_migrated` so a selected-but-never-booted game
+  is not imported on a later start. Collection artwork lives under the XDG data
+  directory, not in config. Imports, thumbnail decoding and screenshot matching
+  run on the collection worker; the texture cache is pruned to the visible page.
+- Collection entries are keyed by a stable FNV-1a hash of the normalized game
+  path. Do not replace this with `DefaultHasher`; collection IDs must survive
+  Rust upgrades. Existing F12 screenshots are matched by sanitized filename
+  stem and title.
+- Rating labels are original transparent 406×570 PNGs (203:285) with white
+  lettering and a distressed black outline. Keep that aspect ratio in the grid
+  and editor; do not replace them with crops from `game-ratings.jpeg`.
+- `startup_screen` is `launcher` or `collection`. CLI `--game`/`--boot-bios`
+  override it. The launcher exposes a Startup screen toggle.
 - `F12` takes a JPEG screenshot of the game frame. The pause menu also exposes
   **Take screenshot (F12)**.
 - The FPS/status overlay reports measured emulation frames per second from the
@@ -419,7 +435,7 @@ set its own color, as the settings labels do.
 
 egui's native window title uses the ordinary text color, not `on_accent`.
 
-- Settings, Controller and Memory Card Manager are full `Screen` pages. They use
+- Settings, Controller, Memory Card Manager and Game Collection are full `Screen` pages. They use
   `theme::page_header(...)` with an accent background, `on_accent` title and a
   Back button, plus `theme::window_body(...)` for padding.
 - The file browser remains an `egui::Window` dialog. It uses `.title_bar(false)`,
@@ -453,6 +469,8 @@ Config follows the XDG base directory spec:
 - Memory cards: `~/.local/share/tsunderestation/saves/*.srm`
 - Save states: `~/.local/share/tsunderestation/states/*.state`
 - Screenshots: `~/.local/share/tsunderestation/screenshots/*.jpg`
+- Collection: `~/.local/share/tsunderestation/collection/collection.toml`, with
+  imported files under `assets/` and resized caches under `thumbnails/`
 
 `Config` uses serde defaults. New fields must be backward compatible with
 existing config files. `memory_card_source_dir` remembers the last external
@@ -619,6 +637,8 @@ Visual checklist for UI changes:
 - Burgundy on Black repaired text.
 - An external theme loaded from `~/.config/tsunderestation/themes.toml`.
 - Settings/Controller/Memory Card page headers and Back buttons; file-browser dialog header and close button.
+- Game Collection startup screen, 5×5 paging, controller launch/edit navigation,
+  artwork/rating display, metadata persistence and screenshot matching.
 - Launcher R3 fast-forward On reserves R3 for fast-forward; Off restores R3 to
   the emulated pad. Tab still holds fast-forward. Pause-menu Copy screenshot
   places a raw image on the X11/Wayland clipboard.
@@ -649,8 +669,8 @@ For AppImage changes, build both architectures and run their selftests:
 
 ```sh
 ./packaging/build-appimage.sh --arch all --skip-build
-sha256sum dist/TsundereStation-0.3.3-x86_64.AppImage
-sha256sum dist/TsundereStation-0.3.3-aarch64.AppImage
+sha256sum dist/TsundereStation-0.4.0-x86_64.AppImage
+sha256sum dist/TsundereStation-0.4.0-aarch64.AppImage
 ```
 
 ## Change checklist
@@ -686,6 +706,8 @@ affiliated with or endorsed by any anime or game rights holders.
 - CRT/bloom shader presets are built-in approximations inspired by CRT Royale
   and Blurpi, not full shader-pack ports. External `.glslp`/`.slangp` presets
   are not supported.
+- The collection does not recursively scan game folders or fetch metadata/art
+  from the network. It grows from played games and manual additions.
 - Two controllers mapped to ports 1 and 2; multitap is not exposed.
 - Multi-disc swapping requires an `.m3u` playlist; single-file images expose one
   image only.

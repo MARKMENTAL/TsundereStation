@@ -47,6 +47,12 @@ pub fn sanitize_game_name(game_name: &str) -> String {
             .map(|stem| stem.to_string_lossy().to_string())
             .unwrap_or_else(|| game_name.to_string())
     };
+    sanitize_game_stem(&stem)
+}
+
+/// Sanitize a value that is already a filename stem or display title. Unlike
+/// `sanitize_game_name`, this preserves dots such as the one in `Game.v1`.
+pub(crate) fn sanitize_game_stem(stem: &str) -> String {
     let mut value = String::new();
     for ch in stem.chars() {
         if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
@@ -107,6 +113,7 @@ mod tests {
         assert_eq!(sanitize_game_name("bad/name: test"), "bad_name_ test");
         assert_eq!(sanitize_game_name(""), "screenshot");
         assert_eq!(sanitize_game_name("...."), "screenshot");
+        assert_eq!(sanitize_game_stem("Game.v1"), "Game.v1");
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub struct Config {
     pub show_fps: bool,
     pub stretch_to_fill: bool,
     pub r3_fast_forward: bool,
+    pub startup_screen: String,
     pub theme: String,
     pub shader_preset: String,
     pub shader_bloom: f32,
@@ -79,6 +80,7 @@ impl Default for Config {
             show_fps: false,
             stretch_to_fill: false,
             r3_fast_forward: true,
+            startup_screen: "launcher".to_string(),
             theme: "JAPS1ME".to_string(),
             shader_preset: "off".to_string(),
             shader_bloom: 0.55,
@@ -292,6 +294,10 @@ pub fn screenshots_dir() -> PathBuf {
     data_dir().join(APP_DIR).join("screenshots")
 }
 
+pub fn collection_dir() -> PathBuf {
+    data_dir().join(APP_DIR).join("collection")
+}
+
 pub fn config_dir() -> PathBuf {
     if let Ok(x) = env::var("XDG_CONFIG_HOME") {
         if !x.is_empty() {
@@ -324,6 +330,7 @@ mod tests {
         assert_eq!(config.shader_scanlines, 0.35);
         assert!(!config.stretch_to_fill);
         assert!(config.r3_fast_forward);
+        assert_eq!(config.startup_screen, "launcher");
     }
 
     #[test]
@@ -385,5 +392,16 @@ mod tests {
         let text = toml::to_string(&config).expect("serialize config");
         let parsed: Config = toml::from_str(&text).expect("parse config");
         assert!(!parsed.r3_fast_forward);
+    }
+
+    #[test]
+    fn startup_screen_roundtrip() {
+        let config = Config {
+            startup_screen: "collection".into(),
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).expect("serialize config");
+        let parsed: Config = toml::from_str(&text).expect("parse config");
+        assert_eq!(parsed.startup_screen, "collection");
     }
 }

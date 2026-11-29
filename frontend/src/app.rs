@@ -1,4 +1,8 @@
 use crate::clipboard::ClipboardClient;
+use crate::collection::{
+    Collection, CollectionImportKind, CollectionJob, CollectionResult, CollectionWorker, GameEntry,
+    Rating,
+};
 use crate::config::Config;
 use crate::emu::{Command, WorkerEvent, WorkerHandle};
 use crate::filebrowser::{BrowseKind, BrowseResult, FileBrowser};
@@ -15,9 +19,13 @@ use crate::splash::{self, SplashAudio};
 use crate::theme::{self, Theme, UiTheme};
 use crate::tv_ui::{controller_hint, tv_row};
 use eframe::egui;
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const COLLECTION_PAGE_SIZE: usize = 25;
+const COLLECTION_COLUMNS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -27,6 +35,8 @@ enum Screen {
     Settings,
     Controller,
     MemoryCard,
+    Collection,
+    CollectionEdit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +44,8 @@ enum NavContext {
     FileBrowser,
     MemoryCard,
     Settings,
+    Collection,
+    CollectionEdit,
     Overlay,
     Launcher,
 }
@@ -89,7 +101,7 @@ enum LauncherItem {
     Play,
     BootBios,
     BrowseGame,
-    RecentGame(usize),
+    GameCollection,
     AddBios,
     OpenBios,
     Controller,
@@ -100,9 +112,73 @@ enum LauncherItem {
     ToggleSplash,
     ToggleFps,
     ToggleR3FastForward,
+    ToggleStartupScreen,
     ToggleFullscreen,
     Settings,
     Quit,
+}
+
+impl LauncherItem {
+    fn launcher_items() -> Vec<Self> {
+        vec![
+            Self::Play,
+            Self::BootBios,
+            Self::BrowseGame,
+            Self::GameCollection,
+            Self::AddBios,
+            Self::OpenBios,
+            Self::Controller,
+            Self::ControllerP2,
+            Self::RescanControllers,
+            Self::ControllerSettings,
+            Self::MemoryCardManager,
+            Self::ToggleSplash,
+            Self::ToggleFps,
+            Self::ToggleR3FastForward,
+            Self::ToggleStartupScreen,
+            Self::ToggleFullscreen,
+            Self::Settings,
+            Self::Quit,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionFocus {
+    AddGame,
+    Grid,
+    Launch,
+    Edit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionEditAction {
+    ChooseBoxArt,
+    RemoveBoxArt,
+    UseScreenshotAsBoxArt,
+    AddScreenshots,
+    Save,
+    Cancel,
+}
+
+#[derive(Clone, Debug)]
+struct CollectionEditState {
+    entry: GameEntry,
+    focus: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BrowsePurpose {
+    AddCollectionGame,
+    CollectionBoxArt(String),
+    CollectionScreenshot(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectionDropTarget {
+    BoxArt,
+    Screenshots,
+    Automatic,
 }
 
 struct Toast {
@@ -204,6 +280,21 @@ pub struct App {
     settings_sidebar_focus: usize,
     settings_content_focus: usize,
     memory_card: MemoryCardManager,
+    collection: Collection,
+    collection_worker: CollectionWorker,
+    collection_selected: usize,
+    collection_page: usize,
+    collection_focus: CollectionFocus,
+    collection_edit: Option<CollectionEditState>,
+    collection_textures: HashMap<String, egui::TextureHandle>,
+    collection_texture_pending: HashMap<String, u64>,
+    collection_texture_failed: HashSet<String>,
+    collection_texture_order: VecDeque<String>,
+    collection_rating_textures: HashMap<Rating, egui::TextureHandle>,
+    collection_screenshot_scan_requested: bool,
+    collection_imports_pending: usize,
+    collection_import_generation: HashMap<String, u64>,
+    browse_purpose: Option<BrowsePurpose>,
     quick_slot: u32,
     fps: FpsMeter,
     shader: Arc<Mutex<ShaderState>>,
@@ -303,17 +394,30 @@ impl App {
             config.save_dir.clone(),
             config.memory_card_source_dir.clone(),
         );
+        let collection_root = crate::config::collection_dir();
+        let collection = match Collection::load(collection_root.clone()) {
+            Ok(collection) => collection,
+            Err(error) => {
+                log::warn!("Could not load the game collection: {error:#}");
+                Collection::empty(collection_root.clone())
+            }
+        };
+        let collection_worker = CollectionWorker::spawn(collection_root);
+        let collection_empty = collection.entries().is_empty();
+        let initial_screen = if show_splash {
+            Screen::Splash
+        } else if config.startup_screen == "collection" {
+            Screen::Collection
+        } else {
+            Screen::Launcher
+        };
         let mut app = Self {
             config,
             host,
             worker,
             core_info: None,
             sdl,
-            screen: if show_splash {
-                Screen::Splash
-            } else {
-                Screen::Launcher
-            },
+            screen: initial_screen,
             screen_stack: Vec::new(),
             launcher_focus: 0,
             game_path: None,
@@ -335,6 +439,25 @@ impl App {
             settings_sidebar_focus: 0,
             settings_content_focus: 0,
             memory_card,
+            collection,
+            collection_worker,
+            collection_selected: 0,
+            collection_page: 0,
+            collection_focus: if collection_empty {
+                CollectionFocus::AddGame
+            } else {
+                CollectionFocus::Grid
+            },
+            collection_edit: None,
+            collection_textures: HashMap::new(),
+            collection_texture_pending: HashMap::new(),
+            collection_texture_failed: HashSet::new(),
+            collection_texture_order: VecDeque::new(),
+            collection_rating_textures: HashMap::new(),
+            collection_screenshot_scan_requested: false,
+            collection_imports_pending: 0,
+            collection_import_generation: HashMap::new(),
+            browse_purpose: None,
             quick_slot: 0,
             fps: FpsMeter::default(),
             shader: Arc::new(Mutex::new(ShaderState::default())),
@@ -361,6 +484,9 @@ impl App {
             auto_boot_bios,
             did_auto_start: false,
         };
+        if initial_screen == Screen::Collection {
+            app.request_collection_screenshot_scan();
+        }
         app.refresh_bios_files();
         if fullscreen {
             cc.egui_ctx
@@ -388,7 +514,18 @@ impl App {
                         self.config.last_game = path.clone();
                         self.config.add_recent(Path::new(&path));
                         let _ = self.config.save();
+                        if let Err(error) = self.collection.record_played(Path::new(&path)) {
+                            log::warn!("Could not record game in collection: {error:#}");
+                        } else {
+                            // A previous scan may have taken its snapshot before
+                            // this game existed. Scan again when the collection
+                            // is next opened.
+                            self.collection_screenshot_scan_requested = false;
+                        }
                     }
+                    self.file_browser = None;
+                    self.browse_purpose = None;
+                    self.collection_edit = None;
                     self.loading_game = false;
                     self.last_error = None;
                     self.screen = Screen::Game;
@@ -495,7 +632,14 @@ impl App {
         self.sdl
             .suppress_input_until_release(Duration::from_millis(1000));
         self.keyboard_lockout = true;
-        self.screen = Screen::Launcher;
+        self.screen = if self.config.startup_screen == "collection" {
+            Screen::Collection
+        } else {
+            Screen::Launcher
+        };
+        if self.screen == Screen::Collection {
+            self.request_collection_screenshot_scan();
+        }
         self.maybe_auto_start();
     }
 
@@ -761,11 +905,23 @@ impl App {
         }
         self.sync_player2_port();
         if menu {
-            match self.screen {
-                Screen::Settings | Screen::MemoryCard => self.back_page(),
-                Screen::Controller => {}
-                Screen::Game => self.toggle_overlay(),
-                _ => {}
+            if self.file_browser.is_some() {
+                self.file_browser = None;
+                self.browse_purpose = None;
+            } else if self.screen == Screen::MemoryCard && self.memory_card.close_file_browser() {
+                // Guide closes the Memory Card Manager's nested picker without
+                // leaving the page.
+            } else {
+                match self.screen {
+                    Screen::Settings | Screen::MemoryCard | Screen::Collection => self.back_page(),
+                    Screen::CollectionEdit => {
+                        self.collection_edit = None;
+                        self.back_page();
+                    }
+                    Screen::Controller => {}
+                    Screen::Game => self.toggle_overlay(),
+                    _ => {}
+                }
             }
         }
         if fast_forward_pressed && self.screen == Screen::Game {
@@ -794,6 +950,8 @@ impl App {
             match self.screen {
                 Screen::Settings => Some(NavContext::Settings),
                 Screen::MemoryCard => Some(NavContext::MemoryCard),
+                Screen::Collection => Some(NavContext::Collection),
+                Screen::CollectionEdit => Some(NavContext::CollectionEdit),
                 Screen::Game if self.overlay_open => Some(NavContext::Overlay),
                 Screen::Launcher => Some(NavContext::Launcher),
                 _ => None,
@@ -808,6 +966,8 @@ impl App {
                     }
                 }
                 Some(NavContext::Settings) => self.handle_settings_nav(nav, ctx),
+                Some(NavContext::Collection) => self.handle_collection_nav(nav, ctx),
+                Some(NavContext::CollectionEdit) => self.handle_collection_edit_nav(nav, ctx),
                 Some(NavContext::Overlay) => self.handle_overlay_nav(nav, ctx),
                 Some(NavContext::Launcher) => self.handle_launcher_nav(nav, ctx),
                 None => {}
@@ -847,6 +1007,26 @@ impl App {
                 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.back_page();
                     consume_escape(ctx);
+                }
+            }
+            Screen::Collection => {
+                if !ctx.egui_wants_keyboard_input() {
+                    if let Some(nav) = key_to_nav(ctx) {
+                        self.handle_collection_nav(nav, ctx);
+                    }
+                    if self.screen != Screen::Collection {
+                        consume_escape(ctx);
+                    }
+                }
+            }
+            Screen::CollectionEdit => {
+                if !ctx.egui_wants_keyboard_input() {
+                    if let Some(nav) = key_to_nav(ctx) {
+                        self.handle_collection_edit_nav(nav, ctx);
+                    }
+                    if self.screen != Screen::CollectionEdit {
+                        consume_escape(ctx);
+                    }
                 }
             }
             Screen::Launcher => {
@@ -946,7 +1126,11 @@ impl App {
                 }
                 NavAction::Confirm => self.request_swap_disc(self.swap_disc_focus),
                 NavAction::Cancel => self.swap_disc_open = false,
-                NavAction::Left | NavAction::Right | NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::Left
+                | NavAction::Right
+                | NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit => {}
             }
             return;
         }
@@ -972,7 +1156,7 @@ impl App {
                 self.quick_slot = (self.quick_slot + 1) % 10;
             }
             NavAction::Cancel => self.close_overlay(),
-            NavAction::PrevTab | NavAction::NextTab => {}
+            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
             NavAction::Confirm => {
                 let action = actions[self.menu_selection].0;
                 self.activate_overlay_action(action, ctx);
@@ -1118,12 +1302,23 @@ impl App {
         } else {
             &self.game_title
         };
+        let game_path = self.game_path.clone();
         match screenshot::capture(&frame, raw_name, &crate::config::screenshots_dir()) {
-            Ok(path) => self.push_toast(
-                format!("Screenshot saved to {}", path.display()),
-                MessageKind::Info,
-                4.0,
-            ),
+            Ok(path) => {
+                if let Some(game_path) = game_path {
+                    if let Err(error) = self
+                        .collection
+                        .attach_screenshot(Path::new(&game_path), &path)
+                    {
+                        log::warn!("Could not attach screenshot to collection: {error:#}");
+                    }
+                }
+                self.push_toast(
+                    format!("Screenshot saved to {}", path.display()),
+                    MessageKind::Info,
+                    4.0,
+                )
+            }
             Err(error) => self.push_toast(
                 format!("Could not save screenshot: {error:#}"),
                 MessageKind::Error,
@@ -1400,30 +1595,7 @@ impl App {
     }
 
     fn launcher_items(&self) -> Vec<LauncherItem> {
-        let mut items = vec![
-            LauncherItem::Play,
-            LauncherItem::BootBios,
-            LauncherItem::BrowseGame,
-        ];
-        for index in 0..self.config.recent_games.len() {
-            items.push(LauncherItem::RecentGame(index));
-        }
-        items.extend([
-            LauncherItem::AddBios,
-            LauncherItem::OpenBios,
-            LauncherItem::Controller,
-            LauncherItem::ControllerP2,
-            LauncherItem::RescanControllers,
-            LauncherItem::ControllerSettings,
-            LauncherItem::MemoryCardManager,
-            LauncherItem::ToggleSplash,
-            LauncherItem::ToggleFps,
-            LauncherItem::ToggleR3FastForward,
-            LauncherItem::ToggleFullscreen,
-            LauncherItem::Settings,
-            LauncherItem::Quit,
-        ]);
-        items
+        LauncherItem::launcher_items()
     }
 
     fn launcher_label(&self, item: LauncherItem) -> String {
@@ -1431,15 +1603,6 @@ impl App {
             LauncherItem::Play => "Play".to_string(),
             LauncherItem::BootBios => "Boot BIOS".to_string(),
             LauncherItem::BrowseGame => "Browse game…".to_string(),
-            LauncherItem::RecentGame(index) => {
-                let path = self
-                    .config
-                    .recent_games
-                    .get(index)
-                    .map(String::as_str)
-                    .unwrap_or("Unknown game");
-                format!("Recent: {}", short_game_name(path))
-            }
             LauncherItem::AddBios => "Add BIOS image…".to_string(),
             LauncherItem::OpenBios => "Open BIOS folder".to_string(),
             LauncherItem::Controller => format!(
@@ -1459,6 +1622,7 @@ impl App {
             LauncherItem::RescanControllers => "Rescan controllers".to_string(),
             LauncherItem::ControllerSettings => "Controller settings…".to_string(),
             LauncherItem::MemoryCardManager => "Memory Card Manager…".to_string(),
+            LauncherItem::GameCollection => "Game Collection…".to_string(),
             LauncherItem::ToggleSplash => format!(
                 "Show splash on startup: {}",
                 if self.config.show_splash { "On" } else { "Off" }
@@ -1473,6 +1637,14 @@ impl App {
                     "On"
                 } else {
                     "Off"
+                }
+            ),
+            LauncherItem::ToggleStartupScreen => format!(
+                "Startup screen: {}",
+                if self.config.startup_screen == "collection" {
+                    "Game Collection"
+                } else {
+                    "Launcher"
                 }
             ),
             LauncherItem::ToggleFullscreen => "Toggle fullscreen".to_string(),
@@ -1511,6 +1683,31 @@ impl App {
     fn open_memory_card(&mut self) {
         self.memory_card.open();
         self.open_page(Screen::MemoryCard);
+    }
+
+    fn open_collection(&mut self) {
+        self.collection_page = 0;
+        self.collection_selected = 0;
+        self.collection_focus = if self.collection.entries().is_empty() {
+            CollectionFocus::AddGame
+        } else {
+            CollectionFocus::Grid
+        };
+        self.open_page(Screen::Collection);
+        self.request_collection_screenshot_scan();
+    }
+
+    fn request_collection_screenshot_scan(&mut self) {
+        if self.collection_screenshot_scan_requested {
+            return;
+        }
+        let requested = self
+            .collection_worker
+            .send(CollectionJob::DiscoverScreenshots {
+                entries: self.collection.screenshot_games(),
+                directory: crate::config::screenshots_dir(),
+            });
+        self.collection_screenshot_scan_requested = requested;
     }
 
     fn cycle_controller(&mut self, player: usize) {
@@ -1575,8 +1772,9 @@ impl App {
     }
 
     fn open_browser(&mut self, kind: BrowseKind) {
+        self.browse_purpose = None;
         let start = match kind {
-            BrowseKind::Game => {
+            BrowseKind::Game | BrowseKind::CollectionGame => {
                 let path = Path::new(&self.config.last_game);
                 if path.is_file() {
                     path.parent()
@@ -1587,10 +1785,10 @@ impl App {
                 }
             }
             BrowseKind::Bios => crate::config::home_dir(),
-            BrowseKind::MemoryCard => crate::config::home_dir(),
+            BrowseKind::MemoryCard | BrowseKind::Image => crate::config::home_dir(),
         };
         let extensions = match kind {
-            BrowseKind::Game => self
+            BrowseKind::Game | BrowseKind::CollectionGame => self
                 .core_info
                 .as_ref()
                 .map(|info| {
@@ -1613,8 +1811,19 @@ impl App {
             BrowseKind::MemoryCard => {
                 vec!["srm".into(), "mcd".into(), "mcr".into(), "gme".into()]
             }
+            BrowseKind::Image => vec!["jpg".into(), "jpeg".into(), "png".into(), "webp".into()],
         };
         self.file_browser = Some(FileBrowser::new(kind, &start, extensions));
+    }
+
+    fn open_collection_game_browser(&mut self) {
+        self.open_browser(BrowseKind::CollectionGame);
+        self.browse_purpose = Some(BrowsePurpose::AddCollectionGame);
+    }
+
+    fn open_collection_image_browser(&mut self, purpose: BrowsePurpose) {
+        self.open_browser(BrowseKind::Image);
+        self.browse_purpose = Some(purpose);
     }
 
     fn activate_launcher_item(&mut self, item: LauncherItem, ctx: &egui::Context) {
@@ -1622,13 +1831,6 @@ impl App {
             LauncherItem::Play => self.start_game(),
             LauncherItem::BootBios => self.start_bios(),
             LauncherItem::BrowseGame => self.open_browser(BrowseKind::Game),
-            LauncherItem::RecentGame(index) => {
-                if let Some(path) = self.config.recent_games.get(index).cloned() {
-                    self.config.last_game = path;
-                    let _ = self.config.save();
-                    self.start_game();
-                }
-            }
             LauncherItem::AddBios => self.open_browser(BrowseKind::Bios),
             LauncherItem::OpenBios => {
                 let _ = std::process::Command::new("xdg-open")
@@ -1645,6 +1847,7 @@ impl App {
             }
             LauncherItem::ControllerSettings => self.open_controller(),
             LauncherItem::MemoryCardManager => self.open_memory_card(),
+            LauncherItem::GameCollection => self.open_collection(),
             LauncherItem::ToggleSplash => {
                 self.config.show_splash = !self.config.show_splash;
                 let _ = self.config.save();
@@ -1658,6 +1861,14 @@ impl App {
                         .fast_forward
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                 }
+                let _ = self.config.save();
+            }
+            LauncherItem::ToggleStartupScreen => {
+                self.config.startup_screen = if self.config.startup_screen == "collection" {
+                    "launcher".into()
+                } else {
+                    "collection".into()
+                };
                 let _ = self.config.save();
             }
             LauncherItem::ToggleFullscreen => self.toggle_fullscreen(ctx),
@@ -1690,7 +1901,7 @@ impl App {
                 let item = items[self.launcher_focus];
                 self.activate_launcher_item(item, ctx);
             }
-            NavAction::Cancel | NavAction::PrevTab | NavAction::NextTab => {}
+            NavAction::Cancel | NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
         }
     }
 
@@ -2216,7 +2427,7 @@ impl App {
                         self.settings_content_focus = 0;
                     }
                 }
-                NavAction::Left | NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::Left | NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
                 NavAction::Cancel => self.back_page(),
             },
             SettingsPane::Content => {
@@ -2238,7 +2449,7 @@ impl App {
                     NavAction::Left => self.adjust_settings_entry(-1),
                     NavAction::Right => self.adjust_settings_entry(1),
                     NavAction::Confirm => self.activate_settings_entry(ctx),
-                    NavAction::PrevTab | NavAction::NextTab => {}
+                    NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
                     NavAction::Cancel => self.settings_pane = SettingsPane::Sidebar,
                 }
             }
@@ -3141,6 +3352,1061 @@ impl App {
         }
     }
 
+    fn process_collection_events(&mut self, ctx: &egui::Context) {
+        for event in self.collection_worker.try_recv_events() {
+            match event {
+                CollectionResult::Import {
+                    id,
+                    kind,
+                    result,
+                    generation,
+                } => {
+                    self.collection_imports_pending =
+                        self.collection_imports_pending.saturating_sub(1);
+                    if self.collection_import_generation.get(&id) != Some(&generation) {
+                        continue;
+                    }
+                    match result {
+                        Ok(path) => {
+                            let saved = match kind {
+                                CollectionImportKind::BoxArt
+                                | CollectionImportKind::ScreenshotAsBoxArt => {
+                                    self.collection.set_box_art(&id, path)
+                                }
+                                CollectionImportKind::Screenshot => {
+                                    self.collection.add_screenshot(&id, path).map(|_| ())
+                                }
+                            };
+                            match saved {
+                                Ok(()) => {
+                                    self.clear_collection_textures();
+                                    self.refresh_collection_edit_assets_from_store();
+                                    let message = match kind {
+                                        CollectionImportKind::BoxArt => "Box art imported",
+                                        CollectionImportKind::Screenshot => "Screenshot imported",
+                                        CollectionImportKind::ScreenshotAsBoxArt => {
+                                            "Screenshot copied as box art"
+                                        }
+                                    };
+                                    self.push_toast(message.into(), MessageKind::Info, 3.0);
+                                }
+                                Err(error) => self.push_toast(
+                                    format!("Could not update collection entry: {error:#}"),
+                                    MessageKind::Error,
+                                    6.0,
+                                ),
+                            }
+                        }
+                        Err(error) => self.push_toast(
+                            format!("Could not import image: {error:#}"),
+                            MessageKind::Error,
+                            6.0,
+                        ),
+                    }
+                }
+                CollectionResult::Texture { key, result, token } => {
+                    if self.collection_texture_pending.get(&key) != Some(&token) {
+                        continue;
+                    }
+                    self.collection_texture_pending.remove(&key);
+                    self.collection_worker.cancel_texture(&key);
+                    match result {
+                        Ok(rgba) => {
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let texture = ctx.load_texture(
+                                format!("collection-{key}"),
+                                egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.collection_textures.insert(key.clone(), texture);
+                            self.collection_texture_order.push_back(key);
+                            while self.collection_textures.len() > 48 {
+                                if let Some(oldest) = self.collection_texture_order.pop_front() {
+                                    self.collection_textures.remove(&oldest);
+                                    self.collection_worker.cancel_texture(&oldest);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!("Could not decode collection texture {key}: {error:#}");
+                            self.collection_texture_failed.insert(key);
+                        }
+                    }
+                }
+                CollectionResult::Screenshots { result } => match result {
+                    Ok(matches) => match self.collection.apply_screenshot_matches(&matches) {
+                        Ok(true) => {
+                            self.clear_collection_textures();
+                            self.refresh_collection_edit_assets_from_store();
+                        }
+                        Ok(false) => {}
+                        Err(error) => self.push_toast(
+                            format!("Could not save matched screenshots: {error:#}"),
+                            MessageKind::Error,
+                            6.0,
+                        ),
+                    },
+                    Err(error) => {
+                        self.collection_screenshot_scan_requested = false;
+                        self.push_toast(
+                            format!("Could not scan screenshots: {error:#}"),
+                            MessageKind::Error,
+                            6.0,
+                        );
+                    }
+                },
+            }
+        }
+    }
+
+    fn queue_collection_import(&mut self, id: String, kind: CollectionImportKind, source: PathBuf) {
+        let generation = *self
+            .collection_import_generation
+            .entry(id.clone())
+            .or_insert(0);
+        if self.collection_worker.send(CollectionJob::Import {
+            id: id.clone(),
+            kind,
+            source,
+            generation,
+        }) {
+            self.collection_imports_pending += 1;
+        } else {
+            self.push_toast(
+                format!("Could not start image import for collection entry {id}"),
+                MessageKind::Error,
+                6.0,
+            );
+        }
+    }
+
+    fn invalidate_collection_imports(&mut self, id: &str) {
+        let generation = self
+            .collection_import_generation
+            .entry(id.to_string())
+            .or_insert(0);
+        *generation = generation.saturating_add(1);
+    }
+
+    fn clear_collection_textures(&mut self) {
+        self.collection_worker.cancel_all_textures();
+        self.collection_textures.clear();
+        self.collection_texture_pending.clear();
+        self.collection_texture_failed.clear();
+        self.collection_texture_order.clear();
+    }
+
+    fn collection_grid_texture_keys(&self) -> HashSet<String> {
+        self.collection
+            .entries()
+            .iter()
+            .skip(self.collection_page.saturating_mul(COLLECTION_PAGE_SIZE))
+            .take(COLLECTION_PAGE_SIZE)
+            .filter_map(|entry| {
+                self.collection
+                    .thumbnail_for(entry)
+                    .map(|path| collection_texture_key(&path, [384, 384]))
+            })
+            .collect()
+    }
+
+    fn prune_collection_texture_cache(&mut self) {
+        let visible = self.collection_grid_texture_keys();
+        let cancelled: Vec<String> = self
+            .collection_texture_pending
+            .keys()
+            .filter(|key| !visible.contains(*key))
+            .cloned()
+            .collect();
+        for key in cancelled {
+            self.collection_worker.cancel_texture(&key);
+        }
+        self.collection_textures
+            .retain(|key, _| visible.contains(key));
+        self.collection_texture_pending
+            .retain(|key, _| visible.contains(key));
+        self.collection_texture_failed
+            .retain(|key| visible.contains(key));
+        self.collection_texture_order
+            .retain(|key| visible.contains(key) && self.collection_textures.contains_key(key));
+    }
+
+    fn select_collection_id(&mut self, id: &str) {
+        let Some(index) = self
+            .collection
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+        else {
+            return;
+        };
+        self.collection_page = index / COLLECTION_PAGE_SIZE;
+        self.collection_selected = index % COLLECTION_PAGE_SIZE;
+        self.collection_focus = CollectionFocus::Grid;
+        self.prune_collection_texture_cache();
+    }
+
+    fn collection_page_len(&self) -> usize {
+        collection_page_len(self.collection.entries().len(), self.collection_page)
+    }
+
+    fn collection_page_count(&self) -> usize {
+        collection_page_count(self.collection.entries().len())
+    }
+
+    fn collection_selected_entry(&self) -> Option<GameEntry> {
+        self.collection
+            .entries()
+            .get(self.collection_page * COLLECTION_PAGE_SIZE + self.collection_selected)
+            .cloned()
+    }
+
+    fn change_collection_page(&mut self, delta: i32) {
+        let pages = self.collection_page_count();
+        if pages <= 1 {
+            return;
+        }
+        self.collection_page =
+            (self.collection_page as i32 + delta).rem_euclid(pages as i32) as usize;
+        let len = self.collection_page_len();
+        self.collection_selected = if len == 0 {
+            0
+        } else {
+            self.collection_selected.min(len - 1)
+        };
+        self.collection_focus = if len == 0 {
+            CollectionFocus::AddGame
+        } else {
+            CollectionFocus::Grid
+        };
+        self.prune_collection_texture_cache();
+    }
+
+    fn launch_collection_entry(&mut self, entry: &GameEntry) {
+        if !entry.is_available() {
+            self.push_toast(
+                format!("Game file is missing: {}", entry.path),
+                MessageKind::Warning,
+                4.0,
+            );
+            return;
+        }
+        self.config.last_game = entry.path.clone();
+        let _ = self.config.save();
+        self.start_game();
+    }
+
+    fn open_collection_editor(&mut self) {
+        let Some(entry) = self.collection_selected_entry() else {
+            return;
+        };
+        self.collection_edit = Some(CollectionEditState { entry, focus: 0 });
+        self.collection_focus = CollectionFocus::Edit;
+        self.open_page(Screen::CollectionEdit);
+    }
+
+    fn handle_collection_nav(&mut self, nav: NavAction, ctx: &egui::Context) {
+        match nav {
+            NavAction::PrevTab => self.change_collection_page(-1),
+            NavAction::NextTab => self.change_collection_page(1),
+            NavAction::Cancel => self.back_page(),
+            NavAction::Edit => self.open_collection_editor(),
+            NavAction::Confirm => match self.collection_focus {
+                CollectionFocus::AddGame => self.open_collection_game_browser(),
+                CollectionFocus::Grid => {
+                    if let Some(entry) = self.collection_selected_entry() {
+                        self.launch_collection_entry(&entry);
+                    }
+                }
+                CollectionFocus::Launch => {
+                    if let Some(entry) = self.collection_selected_entry() {
+                        self.launch_collection_entry(&entry);
+                    }
+                }
+                CollectionFocus::Edit => self.open_collection_editor(),
+            },
+            NavAction::Up => match self.collection_focus {
+                CollectionFocus::AddGame => {}
+                CollectionFocus::Grid => {
+                    let len = self.collection_page_len();
+                    if len == 0 || self.collection_selected < COLLECTION_COLUMNS {
+                        self.collection_focus = CollectionFocus::AddGame;
+                    } else {
+                        self.collection_selected -= COLLECTION_COLUMNS;
+                    }
+                }
+                CollectionFocus::Launch => {
+                    self.collection_focus = CollectionFocus::Grid;
+                }
+                CollectionFocus::Edit => {
+                    self.collection_focus = CollectionFocus::Launch;
+                }
+            },
+            NavAction::Down => match self.collection_focus {
+                CollectionFocus::AddGame => {
+                    if self.collection_page_len() > 0 {
+                        self.collection_focus = CollectionFocus::Grid;
+                        self.collection_selected = 0;
+                    }
+                }
+                CollectionFocus::Grid => {
+                    let len = self.collection_page_len();
+                    if self.collection_selected + COLLECTION_COLUMNS >= len {
+                        self.collection_focus = CollectionFocus::Launch;
+                    } else {
+                        self.collection_selected += COLLECTION_COLUMNS;
+                    }
+                }
+                CollectionFocus::Launch => {
+                    self.collection_focus = CollectionFocus::Edit;
+                }
+                CollectionFocus::Edit => {}
+            },
+            NavAction::Left | NavAction::Right => {
+                if self.collection_focus != CollectionFocus::Grid {
+                    return;
+                }
+                let len = self.collection_page_len();
+                if len == 0 {
+                    return;
+                }
+                self.collection_selected = collection_next_column(
+                    self.collection_selected,
+                    len,
+                    if nav == NavAction::Left { -1 } else { 1 },
+                );
+            }
+        }
+        let _ = ctx;
+    }
+
+    fn handle_collection_edit_nav(&mut self, nav: NavAction, ctx: &egui::Context) {
+        let Some(edit) = self.collection_edit.as_mut() else {
+            self.back_page();
+            return;
+        };
+        match nav {
+            NavAction::Up => edit.focus = (edit.focus + 9) % 10,
+            NavAction::Down => edit.focus = (edit.focus + 1) % 10,
+            NavAction::Left | NavAction::Right => {
+                if edit.focus == 3 {
+                    let delta = if nav == NavAction::Left { -1 } else { 1 };
+                    edit.entry.rating = cycle_rating(edit.entry.rating, delta);
+                }
+            }
+            NavAction::Confirm => {
+                let action = match edit.focus {
+                    0..=2 => None,
+                    3 => {
+                        edit.entry.rating = cycle_rating(edit.entry.rating, 1);
+                        None
+                    }
+                    4 => Some(CollectionEditAction::ChooseBoxArt),
+                    5 => Some(CollectionEditAction::RemoveBoxArt),
+                    6 => Some(CollectionEditAction::UseScreenshotAsBoxArt),
+                    7 => Some(CollectionEditAction::AddScreenshots),
+                    8 => Some(CollectionEditAction::Save),
+                    _ => Some(CollectionEditAction::Cancel),
+                };
+                if let Some(action) = action {
+                    self.activate_collection_edit_action(action, ctx);
+                }
+            }
+            NavAction::Cancel => {
+                self.collection_edit = None;
+                self.back_page();
+            }
+            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+        }
+    }
+
+    fn activate_collection_edit_action(
+        &mut self,
+        action: CollectionEditAction,
+        ctx: &egui::Context,
+    ) {
+        let Some(edit) = self.collection_edit.as_ref() else {
+            return;
+        };
+        let id = edit.entry.id.clone();
+        match action {
+            CollectionEditAction::ChooseBoxArt => {
+                self.open_collection_image_browser(BrowsePurpose::CollectionBoxArt(id));
+            }
+            CollectionEditAction::RemoveBoxArt => {
+                if let Err(error) = self.collection.remove_box_art(&id) {
+                    self.push_toast(
+                        format!("Could not remove box art: {error:#}"),
+                        MessageKind::Error,
+                        6.0,
+                    );
+                } else {
+                    self.invalidate_collection_imports(&id);
+                    self.clear_collection_textures();
+                }
+            }
+            CollectionEditAction::UseScreenshotAsBoxArt => {
+                let Some(screenshot) = edit.entry.screenshots.first().cloned() else {
+                    self.push_toast(
+                        "Add a screenshot before using it as box art".into(),
+                        MessageKind::Warning,
+                        3.0,
+                    );
+                    return;
+                };
+                self.queue_collection_import(
+                    id,
+                    CollectionImportKind::ScreenshotAsBoxArt,
+                    screenshot,
+                );
+                self.push_toast(
+                    "Copying screenshot as box art…".into(),
+                    MessageKind::Info,
+                    3.0,
+                );
+            }
+            CollectionEditAction::AddScreenshots => {
+                self.open_collection_image_browser(BrowsePurpose::CollectionScreenshot(id));
+            }
+            CollectionEditAction::Save => {
+                let mut entry = edit.entry.clone();
+                entry.title = entry.title.trim().to_string();
+                if entry.title.is_empty() {
+                    self.push_toast(
+                        "Game title cannot be empty".into(),
+                        MessageKind::Warning,
+                        3.0,
+                    );
+                    return;
+                }
+                match self.collection.update_entry(entry) {
+                    Ok(()) => {
+                        self.clear_collection_textures();
+                        self.collection_edit = None;
+                        self.select_collection_id(&id);
+                        self.collection_screenshot_scan_requested = false;
+                        self.request_collection_screenshot_scan();
+                        self.push_toast("Collection entry saved".into(), MessageKind::Info, 3.0);
+                        self.back_page();
+                    }
+                    Err(error) => self.push_toast(
+                        format!("Could not save collection entry: {error:#}"),
+                        MessageKind::Error,
+                        6.0,
+                    ),
+                }
+            }
+            CollectionEditAction::Cancel => {
+                self.collection_edit = None;
+                self.back_page();
+            }
+        }
+        let _ = ctx;
+    }
+
+    fn collection_texture(
+        &mut self,
+        _ctx: &egui::Context,
+        path: &Path,
+        max_size: [u32; 2],
+    ) -> Option<egui::TextureHandle> {
+        let key = collection_texture_key(path, max_size);
+        if let Some(texture) = self.collection_textures.get(&key) {
+            if let Some(index) = self
+                .collection_texture_order
+                .iter()
+                .position(|queued| queued == &key)
+            {
+                self.collection_texture_order.remove(index);
+            }
+            self.collection_texture_order.push_back(key);
+            return Some(texture.clone());
+        }
+        if self.collection_texture_pending.contains_key(&key)
+            || self.collection_texture_failed.contains(&key)
+        {
+            return None;
+        }
+        if let Some(token) =
+            self.collection_worker
+                .register_texture(key.clone(), path.to_path_buf(), max_size)
+        {
+            self.collection_texture_pending.insert(key, token);
+        }
+        None
+    }
+
+    fn collection_rating_texture(
+        &mut self,
+        ctx: &egui::Context,
+        rating: Rating,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = self.collection_rating_textures.get(&rating) {
+            return Some(texture.clone());
+        }
+        let image = image::load_from_memory(rating.image_bytes()).ok()?;
+        let rgba = image.to_rgba8();
+        let size = [rgba.width() as usize, rgba.height() as usize];
+        let texture = ctx.load_texture(
+            format!("collection-rating-{}", rating.short_label()),
+            egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+            egui::TextureOptions::LINEAR,
+        );
+        self.collection_rating_textures
+            .insert(rating, texture.clone());
+        Some(texture)
+    }
+
+    fn collection_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let total = self.collection.entries().len();
+        let page_count = self.collection_page_count();
+        if self.collection_page >= page_count {
+            self.collection_page = page_count - 1;
+        }
+        let page_len = self.collection_page_len();
+        if page_len == 0 {
+            self.collection_focus = CollectionFocus::AddGame;
+        } else {
+            self.collection_selected = self.collection_selected.min(page_len - 1);
+        }
+        self.prune_collection_texture_cache();
+        let page_entries: Vec<GameEntry> = self
+            .collection
+            .entries()
+            .iter()
+            .skip(self.collection_page * COLLECTION_PAGE_SIZE)
+            .take(COLLECTION_PAGE_SIZE)
+            .cloned()
+            .collect();
+        let selected_entry = self.collection_selected_entry();
+        let mut back = false;
+        let mut add_game = false;
+        let mut launch = false;
+        let mut edit = false;
+        let mut page_delta = 0i32;
+        let mut clicked_index = None;
+        let mut double_clicked_index = None;
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if theme::page_header(ui, "Game Collection", &self.ui_theme) {
+                back = true;
+            }
+            theme::window_body(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let focused = self.collection_focus == CollectionFocus::AddGame;
+                    let response = ui.button("Add game…");
+                    focus_ring(ui, response.rect, focused, &self.ui_theme);
+                    if response.clicked() {
+                        self.collection_focus = CollectionFocus::AddGame;
+                        add_game = true;
+                    }
+                    ui.weak(format!(
+                        "{} game(s) · page {} / {}",
+                        total,
+                        self.collection_page + 1,
+                        page_count
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Next ›").clicked() {
+                            page_delta = 1;
+                        }
+                        if ui.button("‹ Prev").clicked() {
+                            page_delta = -1;
+                        }
+                    });
+                });
+                ui.separator();
+
+                if page_entries.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(90.0);
+                        ui.heading("Your collection is empty");
+                        ui.weak(
+                            "Play a game or use Add game… to create your first collection entry.",
+                        );
+                    });
+                } else {
+                    let grid_height = (ui.available_height() - 154.0).max(300.0);
+                    let tile_height =
+                        ((grid_height - 48.0) / COLLECTION_COLUMNS as f32).max(72.0);
+                    let tile_width =
+                        ((ui.available_width() - 48.0) / COLLECTION_COLUMNS as f32).max(110.0);
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for row in 0..COLLECTION_COLUMNS {
+                        ui.horizontal(|ui| {
+                            for col in 0..COLLECTION_COLUMNS {
+                                let index = row * COLLECTION_COLUMNS + col;
+                                let Some(entry) = page_entries.get(index) else {
+                                    ui.allocate_space(egui::vec2(tile_width, tile_height));
+                                    continue;
+                                };
+                                let focused = self.collection_focus == CollectionFocus::Grid
+                                    && self.collection_selected == index;
+                                let art = self
+                                    .collection
+                                    .thumbnail_for(entry)
+                                    .and_then(|path| {
+                                        self.collection_texture(&ctx, &path, [384, 384])
+                                    });
+                                let rating = entry
+                                    .rating
+                                    .and_then(|rating| self.collection_rating_texture(&ctx, rating));
+                                let response = collection_tile(
+                                    ui,
+                                    entry,
+                                    focused,
+                                    art,
+                                    rating,
+                                    &self.ui_theme,
+                                    egui::vec2(tile_width, tile_height),
+                                );
+                                if response.clicked() {
+                                    self.collection_selected = index;
+                                    self.collection_focus = CollectionFocus::Grid;
+                                    clicked_index = Some(index);
+                                }
+                                if response.double_clicked() {
+                                    double_clicked_index = Some(index);
+                                }
+                            }
+                        });
+                    }
+                }
+
+                ui.separator();
+                if let Some(entry) = selected_entry {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 250.0).max(300.0));
+                            ui.label(
+                                egui::RichText::new(&entry.title)
+                                    .strong()
+                                    .color(self.ui_theme.text),
+                            );
+                            let mut details = String::new();
+                            if !entry.release_date.is_empty() {
+                                details.push_str(&entry.release_date);
+                            }
+                            if let Some(rating) = entry.rating {
+                                if !details.is_empty() {
+                                    details.push_str(" · ");
+                                }
+                                details.push_str(rating.short_label());
+                            }
+                            if !details.is_empty() {
+                                ui.weak(details);
+                            }
+                            let description = if entry.description.is_empty() {
+                                "No description yet. Edit this entry to add one.".to_string()
+                            } else {
+                                entry.description.clone()
+                            };
+                            ui.add(
+                                egui::Label::new(description)
+                                    .wrap_mode(egui::TextWrapMode::Truncate),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let edit_focused = self.collection_focus == CollectionFocus::Edit;
+                            let response = ui.button("Edit");
+                            focus_ring(ui, response.rect, edit_focused, &self.ui_theme);
+                            if response.clicked() {
+                                self.collection_focus = CollectionFocus::Edit;
+                                edit = true;
+                            }
+                            let launch_focused = self.collection_focus == CollectionFocus::Launch;
+                            let response = ui.button("Launch");
+                            focus_ring(ui, response.rect, launch_focused, &self.ui_theme);
+                            if response.clicked() {
+                                self.collection_focus = CollectionFocus::Launch;
+                                launch = true;
+                            }
+                        });
+                    });
+                }
+                controller_hint(
+                    ui,
+                    "D-pad/stick: move  ·  Cross: launch  ·  Square/Y: edit  ·  LB/RB: page  ·  Circle: back",
+                    &self.ui_theme,
+                );
+            });
+        });
+
+        if back {
+            self.back_page();
+            return;
+        }
+        if let Some(index) = clicked_index {
+            self.collection_selected = index;
+        }
+        if let Some(index) = double_clicked_index {
+            if let Some(entry) = page_entries.get(index) {
+                self.launch_collection_entry(entry);
+                return;
+            }
+        }
+        if page_delta != 0 {
+            self.change_collection_page(page_delta);
+        }
+        if add_game {
+            self.open_collection_game_browser();
+        } else if launch {
+            if let Some(entry) = self.collection_selected_entry() {
+                self.launch_collection_entry(&entry);
+            }
+        } else if edit {
+            self.open_collection_editor();
+        }
+    }
+
+    fn collection_edit_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(mut edit) = self.collection_edit.take() else {
+            self.back_page();
+            return;
+        };
+        let (dropped, hover_pos, hovering_files) = ctx.input(|input| {
+            (
+                input.raw.dropped_files.clone(),
+                input.pointer.hover_pos(),
+                !input.raw.hovered_files.is_empty(),
+            )
+        });
+        let mut back = false;
+        let mut action = None;
+        let mut remove_screenshot = None;
+        let mut box_drop_rect = None;
+        let mut screenshot_drop_rect = None;
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            if theme::page_header(ui, "Edit collection entry", &self.ui_theme) {
+                back = true;
+            }
+            theme::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(300.0);
+                        let art = edit.entry.box_art.as_ref().and_then(|path| {
+                            self.collection_texture(&ctx, path, [512, 512])
+                        });
+                        let (_, preview) = ui.allocate_space(egui::vec2(280.0, 320.0));
+                        box_drop_rect = Some(preview);
+                        ui.painter().rect_filled(
+                            preview,
+                            egui::CornerRadius::same(8),
+                            self.ui_theme.surface2,
+                        );
+                        if hovering_files
+                            && hover_pos.is_some_and(|position| preview.contains(position))
+                        {
+                            ui.painter().rect_stroke(
+                                preview,
+                                egui::CornerRadius::same(8),
+                                egui::Stroke::new(3.0, self.ui_theme.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if let Some(texture) = art {
+                            paint_texture_fit(ui, &texture, preview);
+                        } else {
+                            ui.painter().text(
+                                preview.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "No box art",
+                                egui::FontId::proportional(20.0),
+                                self.ui_theme.muted,
+                            );
+                        }
+                        let focused = edit.focus == 4;
+                        let response = ui.button("Choose box art…");
+                        focus_ring(ui, response.rect, focused, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 4;
+                            action = Some(CollectionEditAction::ChooseBoxArt);
+                        }
+                        let focused = edit.focus == 5;
+                        let response = ui.button("Remove box art");
+                        focus_ring(ui, response.rect, focused, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 5;
+                            action = Some(CollectionEditAction::RemoveBoxArt);
+                        }
+                        let focused = edit.focus == 6;
+                        let response = ui.button("Use screenshot as box art");
+                        focus_ring(ui, response.rect, focused, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 6;
+                            action = Some(CollectionEditAction::UseScreenshotAsBoxArt);
+                        }
+                        ui.weak("Drop on the artwork to replace box art. Drop on Screenshots to add shots.");
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_min_width(520.0);
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut edit.entry.title)
+                                .hint_text("Game title")
+                                .desired_width(500.0),
+                        );
+                        focus_ring(ui, response.rect, edit.focus == 0, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 0;
+                        }
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut edit.entry.release_date)
+                                .hint_text("Release date (YYYY-MM-DD)")
+                                .desired_width(260.0),
+                        );
+                        focus_ring(ui, response.rect, edit.focus == 1, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 1;
+                        }
+                        let response = ui.add(
+                            egui::TextEdit::multiline(&mut edit.entry.description)
+                                .hint_text("Short description")
+                                .desired_width(600.0)
+                                .desired_rows(4),
+                        );
+                        focus_ring(ui, response.rect, edit.focus == 2, &self.ui_theme);
+                        if response.clicked() {
+                            edit.focus = 2;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("ESRB rating");
+                            let selected = edit
+                                .entry
+                                .rating
+                                .map(Rating::label)
+                                .unwrap_or("None");
+                            let response = egui::ComboBox::from_id_salt("collection-rating")
+                                .width(300.0)
+                                .selected_text(selected)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(edit.entry.rating.is_none(), "None")
+                                        .clicked()
+                                    {
+                                        edit.entry.rating = None;
+                                    }
+                                    for rating in Rating::ALL {
+                                        if ui
+                                            .selectable_label(
+                                                edit.entry.rating == Some(rating),
+                                                rating.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            edit.entry.rating = Some(rating);
+                                        }
+                                    }
+                                });
+                            focus_ring(ui, response.response.rect, edit.focus == 3, &self.ui_theme);
+                            if response.response.clicked() {
+                                edit.focus = 3;
+                            }
+                            if let Some(rating) = edit.entry.rating {
+                                if let Some(texture) = self.collection_rating_texture(&ctx, rating) {
+                                    let (_, rect) = ui.allocate_space(rating_badge_size(48.0));
+                                    paint_texture_fit(ui, &texture, rect);
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Screenshots")
+                                    .strong()
+                                    .color(self.ui_theme.text),
+                            );
+                            if self.collection_imports_pending > 0 {
+                                ui.weak(format!(
+                                    "Importing {} image(s)…",
+                                    self.collection_imports_pending
+                                ));
+                            }
+                            let focused = edit.focus == 7;
+                            let response = ui.button("Add screenshots…");
+                            focus_ring(ui, response.rect, focused, &self.ui_theme);
+                            if response.clicked() {
+                                edit.focus = 7;
+                                action = Some(CollectionEditAction::AddScreenshots);
+                            }
+                        });
+                        let screenshot_response = egui::Frame::NONE
+                            .fill(self.ui_theme.surface2)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(4.0)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("collection-screenshots")
+                                    .max_height(150.0)
+                                    .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if edit.entry.screenshots.is_empty() {
+                                        ui.weak("Drop JPEG, PNG or WebP images here.");
+                                    }
+                                    for screenshot in edit.entry.screenshots.clone() {
+                                        let thumbnail = self
+                                            .collection
+                                            .screenshot_thumbnail(&edit.entry, &screenshot)
+                                            .unwrap_or_else(|| screenshot.clone());
+                                        let texture = self.collection_texture(
+                                            &ctx,
+                                            &thumbnail,
+                                            [640, 360],
+                                        );
+                                        let (_, rect) =
+                                            ui.allocate_space(egui::vec2(180.0, 110.0));
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(6),
+                                            self.ui_theme.surface2,
+                                        );
+                                        if let Some(texture) = texture {
+                                            paint_texture_fit(ui, &texture, rect);
+                                        }
+                                        if ui.small_button("×").clicked() {
+                                            remove_screenshot = Some(screenshot);
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        screenshot_drop_rect = Some(screenshot_response.response.rect);
+                        if hovering_files
+                            && hover_pos
+                                .is_some_and(|position| screenshot_response.response.rect.contains(position))
+                        {
+                            ui.painter().rect_stroke(
+                                screenshot_response.response.rect,
+                                egui::CornerRadius::same(6),
+                                egui::Stroke::new(3.0, self.ui_theme.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let focused = edit.focus == 9;
+                            let response = ui.button("Cancel");
+                            focus_ring(ui, response.rect, focused, &self.ui_theme);
+                            if response.clicked() {
+                                edit.focus = 9;
+                                action = Some(CollectionEditAction::Cancel);
+                            }
+                            let focused = edit.focus == 8;
+                            let response = ui.button("Save");
+                            focus_ring(ui, response.rect, focused, &self.ui_theme);
+                            if response.clicked() {
+                                edit.focus = 8;
+                                action = Some(CollectionEditAction::Save);
+                            }
+                        });
+                    });
+                });
+                controller_hint(
+                    ui,
+                    "D-pad: move  ·  Left/Right: rating  ·  Cross: activate  ·  Circle: cancel",
+                    &self.ui_theme,
+                );
+            });
+        });
+
+        if !dropped.is_empty() {
+            let target = if screenshot_drop_rect
+                .is_some_and(|rect| hover_pos.is_some_and(|position| rect.contains(position)))
+            {
+                CollectionDropTarget::Screenshots
+            } else if box_drop_rect
+                .is_some_and(|rect| hover_pos.is_some_and(|position| rect.contains(position)))
+            {
+                CollectionDropTarget::BoxArt
+            } else {
+                CollectionDropTarget::Automatic
+            };
+            self.apply_collection_drops(&edit, dropped, target);
+        }
+        self.collection_edit = Some(edit);
+        if back {
+            self.collection_edit = None;
+            self.back_page();
+            return;
+        }
+        if let Some(path) = remove_screenshot {
+            let id = self
+                .collection_edit
+                .as_ref()
+                .map(|edit| edit.entry.id.clone());
+            let result = id
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("collection editor is not open"))
+                .and_then(|id| self.collection.remove_screenshot(id, &path));
+            if let Err(error) = result {
+                self.push_toast(
+                    format!("Could not remove screenshot: {error:#}"),
+                    MessageKind::Error,
+                    6.0,
+                );
+            } else {
+                if let Some(id) = id {
+                    self.invalidate_collection_imports(&id);
+                }
+                self.clear_collection_textures();
+                self.refresh_collection_edit_assets_from_store();
+            }
+        }
+        if let Some(action) = action {
+            self.activate_collection_edit_action(action, &ctx);
+            self.refresh_collection_edit_assets_from_store();
+        }
+    }
+
+    fn refresh_collection_edit_assets_from_store(&mut self) {
+        if let Some(edit) = self.collection_edit.as_mut() {
+            if let Some(updated) = self.collection.entry(&edit.entry.id) {
+                // Keep unsaved text/rating edits; only artwork is changed by
+                // background imports and screenshot discovery.
+                merge_collection_assets(&mut edit.entry, updated);
+            }
+        }
+    }
+
+    fn apply_collection_drops(
+        &mut self,
+        edit: &CollectionEditState,
+        files: Vec<egui::DroppedFile>,
+        target: CollectionDropTarget,
+    ) {
+        let paths: Vec<PathBuf> = files.into_iter().filter_map(|file| file.path).collect();
+        if paths.is_empty() {
+            self.push_toast(
+                "Dropped files do not contain a readable path".into(),
+                MessageKind::Warning,
+                3.0,
+            );
+            return;
+        }
+        let mut queued = 0;
+        for (index, path) in paths.into_iter().enumerate() {
+            let kind = match target {
+                CollectionDropTarget::Screenshots => CollectionImportKind::Screenshot,
+                CollectionDropTarget::BoxArt if index == 0 => CollectionImportKind::BoxArt,
+                CollectionDropTarget::BoxArt => continue,
+                CollectionDropTarget::Automatic if index == 0 => CollectionImportKind::BoxArt,
+                CollectionDropTarget::Automatic => CollectionImportKind::Screenshot,
+            };
+            self.queue_collection_import(edit.entry.id.clone(), kind, path);
+            queued += 1;
+        }
+        if queued > 0 {
+            self.push_toast(
+                format!("Importing {queued} image(s)…"),
+                MessageKind::Info,
+                3.0,
+            );
+        }
+    }
+
     fn browser_window(&mut self, ctx: &egui::Context) {
         let mut result = BrowseResult::None;
         let kind = self.file_browser.as_ref().map(|b| b.kind);
@@ -3207,6 +4473,44 @@ impl App {
             BrowseKind::MemoryCard => {
                 // The Memory Card Manager owns its own file browser.
             }
+            BrowseKind::CollectionGame => {
+                let id = self.collection.id_for_path(&path);
+                match self.collection.add_game(&path) {
+                    Ok(true) => {
+                        self.select_collection_id(&id);
+                        self.collection_screenshot_scan_requested = false;
+                        self.request_collection_screenshot_scan();
+                        self.push_toast("Added game to collection".into(), MessageKind::Info, 3.0);
+                    }
+                    Ok(false) => {
+                        self.select_collection_id(&id);
+                        self.push_toast(
+                            "Game is already in the collection".into(),
+                            MessageKind::Info,
+                            3.0,
+                        );
+                    }
+                    Err(error) => self.push_toast(
+                        format!("Could not add game: {error:#}"),
+                        MessageKind::Error,
+                        6.0,
+                    ),
+                }
+            }
+            BrowseKind::Image => {
+                let purpose = self.browse_purpose.take();
+                match purpose {
+                    Some(BrowsePurpose::CollectionBoxArt(id)) => {
+                        self.queue_collection_import(id, CollectionImportKind::BoxArt, path);
+                        self.push_toast("Importing box art…".into(), MessageKind::Info, 3.0);
+                    }
+                    Some(BrowsePurpose::CollectionScreenshot(id)) => {
+                        self.queue_collection_import(id, CollectionImportKind::Screenshot, path);
+                        self.push_toast("Importing screenshot…".into(), MessageKind::Info, 3.0);
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -3244,6 +4548,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_worker_events();
+        self.process_collection_events(&ctx);
         self.process_host_messages();
         self.poll_clipboard();
         self.poll_sdl(&ctx);
@@ -3268,6 +4573,8 @@ impl eframe::App for App {
             Screen::Settings => self.settings_page(ui),
             Screen::Controller => self.controller_page(ui),
             Screen::MemoryCard => self.memory_card_page(ui),
+            Screen::Collection => self.collection_page(ui),
+            Screen::CollectionEdit => self.collection_edit_page(ui),
         }
 
         self.browser_window(&ctx);
@@ -3295,6 +4602,158 @@ fn game_image_rect(view: egui::Rect, frame: [usize; 2], stretch: bool) -> egui::
     let h = frame[1].max(1) as f32;
     let scale = (view.width() / w).min(view.height() / h).max(0.01);
     egui::Rect::from_center_size(view.center(), egui::vec2(w * scale, h * scale))
+}
+
+fn collection_page_len(total: usize, page: usize) -> usize {
+    let start = page.saturating_mul(COLLECTION_PAGE_SIZE);
+    total.saturating_sub(start).min(COLLECTION_PAGE_SIZE)
+}
+
+fn collection_page_count(total: usize) -> usize {
+    total.div_ceil(COLLECTION_PAGE_SIZE).max(1)
+}
+
+fn collection_next_column(selected: usize, page_len: usize, delta: i32) -> usize {
+    if page_len == 0 {
+        return 0;
+    }
+    let column = selected % COLLECTION_COLUMNS;
+    let next = (column as i32 + delta).rem_euclid(COLLECTION_COLUMNS as i32) as usize;
+    (selected - column + next).min(page_len - 1)
+}
+
+fn merge_collection_assets(draft: &mut GameEntry, stored: &GameEntry) {
+    debug_assert_eq!(draft.id, stored.id);
+    draft.box_art = stored.box_art.clone();
+    draft.screenshots = stored.screenshots.clone();
+}
+
+fn collection_texture_key(path: &Path, max_size: [u32; 2]) -> String {
+    format!("{}|{}x{}", path.to_string_lossy(), max_size[0], max_size[1])
+}
+
+fn cycle_rating(current: Option<Rating>, delta: i32) -> Option<Rating> {
+    const VALUES: [Option<Rating>; 7] = [
+        None,
+        Some(Rating::Ec),
+        Some(Rating::E),
+        Some(Rating::E10Plus),
+        Some(Rating::T),
+        Some(Rating::M),
+        Some(Rating::Ao),
+    ];
+    let index = VALUES
+        .iter()
+        .position(|value| *value == current)
+        .unwrap_or(0) as i32;
+    VALUES[(index + delta).rem_euclid(VALUES.len() as i32) as usize]
+}
+
+const RATING_BADGE_ASPECT: f32 = 203.0 / 285.0;
+
+fn rating_badge_size(width: f32) -> egui::Vec2 {
+    egui::vec2(width, width / RATING_BADGE_ASPECT)
+}
+
+fn paint_texture_fit(ui: &egui::Ui, texture: &egui::TextureHandle, rect: egui::Rect) {
+    let [width, height] = texture.size();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let scale = (rect.width() / width as f32)
+        .min(rect.height() / height as f32)
+        .max(0.01);
+    let size = egui::vec2(width as f32 * scale, height as f32 * scale);
+    let image_rect = egui::Rect::from_center_size(rect.center(), size);
+    ui.painter().image(
+        texture.id(),
+        image_rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+}
+
+fn collection_tile(
+    ui: &mut egui::Ui,
+    entry: &GameEntry,
+    focused: bool,
+    art: Option<egui::TextureHandle>,
+    rating: Option<egui::TextureHandle>,
+    theme: &UiTheme,
+    size: egui::Vec2,
+) -> egui::Response {
+    let (_, rect) = ui.allocate_space(size);
+    let response = ui.interact(
+        rect,
+        ui.id().with(("collection-tile", &entry.id)),
+        egui::Sense::click(),
+    );
+    let fill = if focused {
+        theme.focus_fill
+    } else if response.hovered() {
+        theme.hover
+    } else {
+        theme.surface
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(8),
+        egui::Stroke::new(
+            if focused { 3.0 } else { 1.0 },
+            if focused { theme.accent } else { theme.border },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    let art_rect = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(6.0, 6.0),
+        egui::vec2((size.x - 12.0).max(1.0), (size.y - 44.0).max(1.0)),
+    );
+    ui.painter()
+        .rect_filled(art_rect, egui::CornerRadius::same(5), theme.surface2);
+    if let Some(texture) = art {
+        paint_texture_fit(ui, &texture, art_rect);
+    }
+    if let Some(texture) = rating {
+        let size = rating_badge_size(36.0);
+        let badge =
+            egui::Rect::from_min_size(art_rect.right_top() + egui::vec2(-size.x - 4.0, 4.0), size);
+        paint_texture_fit(ui, &texture, badge);
+    }
+
+    let color = if focused {
+        theme.on_color(theme.focus_fill)
+    } else {
+        theme.text
+    };
+    ui.painter().text(
+        rect.left_bottom() + egui::vec2(8.0, -24.0),
+        egui::Align2::LEFT_CENTER,
+        truncate_chars(&entry.title, 24),
+        egui::FontId::proportional(16.0),
+        color,
+    );
+    if !entry.release_date.is_empty() {
+        ui.painter().text(
+            rect.right_bottom() + egui::vec2(-8.0, -7.0),
+            egui::Align2::RIGHT_CENTER,
+            truncate_chars(&entry.release_date, 12),
+            egui::FontId::proportional(12.0),
+            if focused { color } else { theme.muted },
+        );
+    }
+    response
+}
+
+fn truncate_chars(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    let mut result: String = value.chars().take(max.saturating_sub(1)).collect();
+    result.push('…');
+    result
 }
 
 fn focus_ring(ui: &egui::Ui, rect: egui::Rect, focused: bool, theme: &UiTheme) {
@@ -3399,28 +4858,14 @@ fn key_to_nav(ctx: &egui::Context) -> Option<NavAction> {
         Some(NavAction::Confirm)
     } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         Some(NavAction::Cancel)
+    } else if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+        Some(NavAction::Edit)
     } else if ctx.input(|i| i.key_pressed(egui::Key::PageUp)) {
         Some(NavAction::PrevTab)
     } else if ctx.input(|i| i.key_pressed(egui::Key::PageDown)) {
         Some(NavAction::NextTab)
     } else {
         None
-    }
-}
-
-fn short_game_name(path: &str) -> String {
-    let path = Path::new(path);
-    let name = path
-        .file_stem()
-        .or_else(|| path.file_name())
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| path.display().to_string());
-    if name.chars().count() > 70 {
-        let mut out: String = name.chars().take(70).collect();
-        out.push('…');
-        out
-    } else {
-        name
     }
 }
 
@@ -3434,6 +4879,28 @@ mod tests {
             ("DualShock Controller".to_string(), 258),
             ("Analog Controller".to_string(), 261),
         ]
+    }
+
+    #[test]
+    fn launcher_places_collection_after_browse_without_recent_rows() {
+        let items = LauncherItem::launcher_items();
+        assert_eq!(
+            &items[..4],
+            [
+                LauncherItem::Play,
+                LauncherItem::BootBios,
+                LauncherItem::BrowseGame,
+                LauncherItem::GameCollection,
+            ]
+        );
+        assert_eq!(items.len(), 18);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| **item == LauncherItem::GameCollection)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -3550,6 +5017,64 @@ mod tests {
 
         let stretch = game_image_rect(view, [320, 240], true);
         assert_eq!(stretch, view);
+    }
+
+    #[test]
+    fn rating_badges_keep_the_requested_aspect_ratio() {
+        let size = rating_badge_size(48.0);
+        assert!((size.x / size.y - 203.0 / 285.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn collection_pages_are_five_by_five() {
+        assert_eq!(collection_page_count(0), 1);
+        assert_eq!(collection_page_len(0, 0), 0);
+        assert_eq!(collection_page_len(24, 0), 24);
+        assert_eq!(collection_page_len(25, 0), 25);
+        assert_eq!(collection_page_count(25), 1);
+        assert_eq!(collection_page_count(26), 2);
+        assert_eq!(collection_page_len(26, 1), 1);
+        assert_eq!(collection_page_len(30, 1), 5);
+    }
+
+    #[test]
+    fn collection_horizontal_navigation_wraps_and_clamps() {
+        assert_eq!(collection_next_column(0, 25, -1), 4);
+        assert_eq!(collection_next_column(4, 25, 1), 0);
+        assert_eq!(collection_next_column(5, 6, 1), 5);
+        assert_eq!(collection_next_column(5, 6, -1), 5);
+        assert_eq!(collection_next_column(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn collection_rating_cycles_through_all_badges_and_none() {
+        let mut rating = cycle_rating(None, 1);
+        for expected in Rating::ALL {
+            assert_eq!(rating, Some(expected));
+            rating = cycle_rating(rating, 1);
+        }
+        assert_eq!(rating, None);
+        assert_eq!(cycle_rating(None, -1), Some(Rating::Ao));
+    }
+
+    #[test]
+    fn collection_art_refresh_preserves_unsaved_metadata() {
+        let mut draft = GameEntry::new(Path::new("/games/Game.cue"));
+        draft.title = "Unsaved title".into();
+        draft.release_date = "2001-02-03".into();
+        draft.description = "Unsaved description".into();
+        draft.rating = Some(Rating::M);
+        let mut stored = draft.clone();
+        stored.title = "Saved title".into();
+        stored.box_art = Some(PathBuf::from("/collection/boxart.png"));
+        stored.screenshots = vec![PathBuf::from("/collection/screenshot.png")];
+        merge_collection_assets(&mut draft, &stored);
+        assert_eq!(draft.title, "Unsaved title");
+        assert_eq!(draft.release_date, "2001-02-03");
+        assert_eq!(draft.description, "Unsaved description");
+        assert_eq!(draft.rating, Some(Rating::M));
+        assert_eq!(draft.box_art, stored.box_art);
+        assert_eq!(draft.screenshots, stored.screenshots);
     }
 
     #[test]

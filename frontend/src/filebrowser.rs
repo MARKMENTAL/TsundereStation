@@ -10,6 +10,8 @@ pub enum BrowseKind {
     Game,
     Bios,
     MemoryCard,
+    CollectionGame,
+    Image,
 }
 
 #[derive(Clone, Debug)]
@@ -33,13 +35,16 @@ pub struct FileBrowser {
 
 impl FileBrowser {
     pub fn new(kind: BrowseKind, start: &Path, extensions: Vec<String>) -> Self {
-        let cwd = if start.is_dir() {
+        let cwd = if start.as_os_str().is_empty() {
+            crate::config::home_dir()
+        } else if start.is_dir() {
             start.to_path_buf()
         } else {
             start
                 .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("/"))
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(crate::config::home_dir)
         };
         let mut browser = Self {
             kind,
@@ -134,7 +139,11 @@ impl FileBrowser {
                 self.focus = (self.focus + 1) % self.entries.len();
                 self.update_selected_from_focus();
             }
-            NavAction::Left | NavAction::Right | NavAction::PrevTab | NavAction::NextTab => {}
+            NavAction::Left
+            | NavAction::Right
+            | NavAction::PrevTab
+            | NavAction::NextTab
+            | NavAction::Edit => {}
             NavAction::Confirm => {
                 let (path, _name, is_dir) = self.entries[self.focus].clone();
                 if is_dir {
@@ -176,9 +185,10 @@ impl FileBrowser {
         let mut navigate_to = None;
         let mut header_close = false;
         let title = match self.kind {
-            BrowseKind::Game => "Choose a game",
+            BrowseKind::Game | BrowseKind::CollectionGame => "Choose a game",
             BrowseKind::Bios => "Choose a BIOS image",
             BrowseKind::MemoryCard => "Choose a memory card",
+            BrowseKind::Image => "Choose an image",
         };
         let window_frame = theme::window_frame(&ctx.global_style(), ui_theme);
 
@@ -302,5 +312,18 @@ fn format_size(size: u64) -> String {
         format!("{:.1} KiB", size as f64 / 1024.0)
     } else {
         format!("{size} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_filename_uses_a_readable_start_directory() {
+        let browser = FileBrowser::new(BrowseKind::Game, Path::new("game.cue"), Vec::new());
+        assert!(!browser.cwd.as_os_str().is_empty());
+        assert!(browser.cwd.is_dir());
+        assert!(browser.error.is_none());
     }
 }

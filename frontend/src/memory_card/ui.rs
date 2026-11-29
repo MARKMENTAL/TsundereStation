@@ -210,6 +210,8 @@ impl MemoryCardManager {
     }
 
     pub fn open(&mut self) {
+        self.file_browser = None;
+        self.browse_purpose = None;
         self.error = None;
         self.status = None;
         self.tab = Tab::Local;
@@ -226,6 +228,13 @@ impl MemoryCardManager {
         }
         self.refresh_local();
         self.refresh_source();
+    }
+
+    pub fn close_file_browser(&mut self) -> bool {
+        let was_open = self.file_browser.is_some();
+        self.file_browser = None;
+        self.browse_purpose = None;
+        was_open
     }
 
     pub fn navigate(&mut self, nav: NavAction) -> bool {
@@ -247,7 +256,11 @@ impl MemoryCardManager {
                     }
                 }
                 NavAction::Cancel => self.pending = None,
-                NavAction::Up | NavAction::Down | NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::Up
+                | NavAction::Down
+                | NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit => {}
             }
             return false;
         }
@@ -307,7 +320,7 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Tabs;
                     self.focus_index = self.tab_index();
                 }
-                NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
             },
             FocusPane::Tabs => match nav {
                 NavAction::Left | NavAction::Right => {
@@ -326,7 +339,7 @@ impl MemoryCardManager {
                     self.focus_index = 0;
                 }
                 NavAction::Cancel => return true,
-                NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
             },
             FocusPane::Cards => match nav {
                 NavAction::Up => {
@@ -361,7 +374,7 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Tabs;
                     self.focus_index = self.tab_index();
                 }
-                NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
             },
             FocusPane::Details => match nav {
                 NavAction::Up => {
@@ -405,7 +418,7 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Cards;
                     self.focus_index = 0;
                 }
-                NavAction::PrevTab | NavAction::NextTab => {}
+                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
             },
         }
         false
@@ -2073,6 +2086,20 @@ mod import_action_tests {
         manager.execute_card_action(CardAction::ImportSelectedSave);
         assert!(manager.file_browser.is_none());
         assert!(manager.error.is_some());
+    }
+
+    #[test]
+    fn guide_closes_and_reopen_discards_the_nested_picker() {
+        let mut manager = manager();
+        manager.tab = Tab::Local;
+        manager.execute_card_action(CardAction::ImportSourceBrowse);
+        assert!(manager.file_browser.is_some());
+        assert!(manager.close_file_browser());
+        assert!(!manager.close_file_browser());
+        manager.execute_card_action(CardAction::ImportSourceBrowse);
+        manager.open();
+        assert!(manager.file_browser.is_none());
+        assert!(manager.browse_purpose.is_none());
     }
 
     #[test]

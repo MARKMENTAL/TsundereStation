@@ -14,9 +14,9 @@ It focuses on playing PS1 games with a good, controller-friendly TV UI. No
 Discord integration, no RetroAchievements, no trophy popups, no bells and
 whistles. Just the core, the games, and a tsundere attitude.
 
-Settings, Controller and the Memory Card Manager are full-screen pages with
-controller navigation. The game view supports built-in custom GLSL CRT shaders
-and an optional stretch-to-fill display mode.
+Settings, Controller, the Memory Card Manager and the Game Collection are
+full-screen pages with controller navigation. The game view supports built-in
+custom GLSL CRT shaders and an optional stretch-to-fill display mode.
 
 The app includes the TsundereStation logo and a short startup splash with the
 provided motif. Both assets are embedded in the binary.
@@ -24,9 +24,9 @@ provided motif. Both assets are embedded in the binary.
 ## Screenshots
 
 <p align="center">
-  <img src="tsunderestation-site/assets/launcher.png" alt="TsundereStation launcher with controller-first rows and recent games" width="900">
+  <img src="tsunderestation-site/assets/launcher.png" alt="TsundereStation launcher with Game Collection after Browse game" width="900">
 </p>
-<p align="center"><em>Launcher with controller-first navigation and recent games.</em></p>
+<p align="center"><em>Launcher with Game Collection directly after Browse game.</em></p>
 
 <table>
   <tr>
@@ -42,6 +42,11 @@ provided motif. Both assets are embedded in the binary.
     <td align="center"><em>Full-screen Settings with controller navigation.</em></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="tsunderestation-site/assets/collection.png" alt="TsundereStation Game Collection 5 by 5 grid" width="900">
+</p>
+<p align="center"><em>Game Collection with a 5×5 grid, box art, ratings and game details.</em></p>
 
 ## Demo
 
@@ -134,7 +139,8 @@ These are direct `F12` screenshots from TsundereStation.
 - Free software under GPL-3.0-or-later.
 - Standalone native front-end for the SwanStation libretro core.
 - TV/controller-first launcher, file browser and pause menu.
-- Full-screen Settings, Controller and Memory Card Manager pages with controller navigation.
+- Full-screen Settings, Controller, Memory Card Manager and Game Collection pages.
+- Persistent game collection with box art, screenshots, release dates, descriptions and ESRB-style rating labels.
 - Save states, controller configuration, memory cards and themes.
 - Hardware OpenGL rendering with automatic software fallback.
 - Built-in Rust-driven custom GLSL CRT/bloom shader presets for the game view.
@@ -400,6 +406,8 @@ Following the XDG base directory spec:
 - Memory cards: `~/.local/share/tsunderestation/saves/*.srm`
 - Save states: `~/.local/share/tsunderestation/states/*.state`
 - Screenshots: `~/.local/share/tsunderestation/screenshots/*.jpg`
+- Collection metadata and imported artwork: `~/.local/share/tsunderestation/collection/`
+  (`collection.toml`, `assets/<game-id>/` and cached `thumbnails/`)
 
 On first run, an existing `swanstation-ui` config and data directory are migrated
 to the new `tsunderestation` paths automatically. The data directory is moved when
@@ -412,11 +420,11 @@ image on boot.
 
 ## Controls
 
-The launcher, file browser, in-game pause menu, Settings and Memory Card Manager
-support controller navigation. The Controller page is deliberately mouse/keyboard
-only so controller buttons can be tested without moving focus or closing it.
-Text entry remains keyboard/mouse: the Settings search field, import/source
-directories, and card/icon filenames.
+The launcher, file browser, in-game pause menu, Settings, Memory Card Manager and
+Game Collection support controller navigation. The Controller page is deliberately
+mouse/keyboard only so controller buttons can be tested without moving focus or
+closing it. Text entry remains keyboard/mouse: collection metadata, the Settings
+search field, import/source directories, and card/icon filenames.
 
 Controller navigation:
 
@@ -425,10 +433,15 @@ Controller navigation:
 - In the pause menu: D-pad/left stick moves, Cross selects, Circle/PS closes
 - Settings: D-pad/left stick moves through categories and options, Right/Cross enters the content pane, Left/Right changes values, Circle backs out or closes
 - Memory Card Manager: Up/Down walks cards, saves and then the action buttons; Left/Right switches the card list and details; LB/RB switches Local/Import; Cross selects, Circle backs out or closes
+- Game Collection: D-pad/stick moves through the 5×5 grid; LB/RB changes page; Cross launches; Square/Y edits; Circle/Menu returns to the launcher
 - Controller page: controller input is ignored; use the Back button with mouse or keyboard
-- Keyboard equivalents: arrow keys move, `Enter` selects, `Esc` closes, PageUp/PageDown switch Memory Card tabs
+- Keyboard equivalents: arrow keys move, `Enter` selects, `Y` edits a collection entry, `Esc` closes, PageUp/PageDown changes collection page or Memory Card tab
 - In game, RightStick/R3 toggles fast-forward on/off when **R3 fast-forward** is On in the launcher; Off sends R3 back to the emulated controller. Holding `Tab` still fast-forwards temporarily.
-- Player 1 drives the launcher and menus. Player 2 is game-only and does not navigate the UI.
+- Player 1 drives the launcher and menus. Player 2 is game-only unless Player 1 is absent, in which case it can navigate as a fallback.
+
+The launcher’s **Startup screen** row chooses Launcher or Game Collection. It is
+stored as `startup_screen` in `config.toml`; command-line `--game` and
+`--boot-bios` still take precedence.
 
 Two-player setup:
 
@@ -595,8 +608,9 @@ core next to the executable, in the current directory, in
 - `src/memory_card/`: vendored JAPS1ME card engine and the Memory Card Manager UI.
 - `src/screenshot.rs`: JPEG screenshot naming and encoding.
 - `src/clipboard.rs`: persistent X11/Wayland clipboard worker for raw game-frame images.
+- `src/collection.rs`: persistent collection metadata, artwork imports, thumbnails, screenshot matching and ESRB ratings.
 - `src/filebrowser.rs`: small built-in file picker.
-- `assets/`: embedded themes, logo, splash motif and desktop icon.
+- `assets/`: embedded themes, logo, splash motif, ESRB badges and desktop icon.
 - `readme-screenshots/`: README-only game screenshots; the UI images are shared with `tsunderestation-site/assets/`.
 - `tsunderestation-site/`: static marketing site, assets and download directory.
 - `packaging/`: desktop entry, AppImage build script and release templates.

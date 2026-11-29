@@ -1,5 +1,6 @@
 mod app;
 mod clipboard;
+mod collection;
 mod config;
 mod emu;
 mod filebrowser;
@@ -22,6 +23,9 @@ fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
     let mut config = config::Config::load();
+    // Keep the on-disk history separate from CLI overrides. A failed first-run
+    // `--game` must not be migrated into the collection as if it had booted.
+    let persisted_config = config.clone();
     let mut selftest = false;
     let mut selftest_hardware = false;
     let mut auto_start = false;
@@ -93,6 +97,21 @@ fn main() -> Result<()> {
 
     if selftest {
         return run_selftest(&config, core_path, host, selftest_hardware);
+    }
+
+    // Migrate only the history that existed before CLI overrides. A failed
+    // first-run `--game` must not become a collection entry without booting.
+    // Collection storage is optional at runtime: a full/read-only disk should
+    // not prevent the emulator itself from starting.
+    match collection::Collection::load(config::collection_dir()) {
+        Ok(mut collection) => {
+            if let Err(error) = collection.migrate_from_config(&persisted_config) {
+                log::warn!("Could not migrate game history into the collection: {error:#}");
+            }
+        }
+        Err(error) => {
+            log::warn!("Could not load the game collection: {error:#}");
+        }
     }
 
     let core = match core_path {
