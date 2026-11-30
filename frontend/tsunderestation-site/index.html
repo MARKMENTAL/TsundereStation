@@ -130,8 +130,8 @@
               <figcaption>Full-screen Settings with controller navigation, shortened categories and core options.</figcaption>
             </figure>
             <figure x-show="shot === 'collection'" x-cloak>
-              <img src="assets/collection.png" alt="TsundereStation Game Collection with a 5 by 5 grid, box art and ESRB ratings" loading="lazy">
-              <figcaption>Game Collection with paged 5×5 artwork, metadata, screenshots and optional ESRB-style badges.</figcaption>
+              <img src="assets/collection.png" alt="TsundereStation one-game Collection showcase with a 3D-style case and screenshot filmstrip" loading="lazy">
+              <figcaption>Game Collection showcase with large 3D-style artwork, game details, screenshots and optional ESRB-style badges.</figcaption>
             </figure>
           </div>
         </div>
@@ -165,7 +165,7 @@
         <div class="cards">
           <article>
             <h3>Full-screen, controller-first</h3>
-            <p>Large rows, clear focus outlines and controller navigation across the launcher, file browser, pause menu, Settings, Memory Card Manager and Game Collection. LB/RB switch Memory Card tabs or collection pages; the Controller page stays mouse/keyboard so pads can be tested.</p>
+            <p>Large rows, clear focus outlines and controller navigation across the launcher, file browser, pause menu, Settings, Memory Card Manager and Game Collection. LB/RB switch Memory Card tabs or jump through the collection; the Controller page stays mouse/keyboard so pads can be tested.</p>
           </article>
           <article>
             <h3>Hardware rendering</h3>
@@ -189,7 +189,7 @@
           </article>
           <article>
             <h3>Game Collection</h3>
-            <p>A full-screen 5×5 grid for played and manually added games. Set box art, release dates, descriptions, screenshots and optional ESRB-style badges, then launch directly or start up in the collection.</p>
+            <p>A full-screen, one-game showcase for played and manually added games. Browse with Left/Right, inspect box art, metadata and screenshots, then launch directly or start up in the collection.</p>
           </article>
           <article>
             <h3>Screenshots</h3>
@@ -230,8 +230,8 @@
             <div class="checksum" x-data="{ copied: false }">
               <p class="label">SHA-256</p>
               <div class="code-row">
-                <code>417724fd178f783cb11d73842385d043c8a119480957932929c5a095ccc8caf1</code>
-                <button type="button" @click="navigator.clipboard.writeText('417724fd178f783cb11d73842385d043c8a119480957932929c5a095ccc8caf1').then(() => { copied = true; setTimeout(() => copied = false, 1500); })" x-text="copied ? 'Copied!' : 'Copy'"></button>
+                <code>1cb7d51f66518465b012c2398f9384fe37138275b3eb143d5fef05583a3677fd</code>
+                <button type="button" @click="navigator.clipboard.writeText('1cb7d51f66518465b012c2398f9384fe37138275b3eb143d5fef05583a3677fd').then(() => { copied = true; setTimeout(() => copied = false, 1500); })" x-text="copied ? 'Copied!' : 'Copy'"></button>
               </div>
               <p class="verify">Verify: <code>sha256sum TsundereStation-0.4.0-x86_64.AppImage</code></p>
             </div>
@@ -250,8 +250,8 @@
             <div class="checksum" x-data="{ copied: false }">
               <p class="label">SHA-256</p>
               <div class="code-row">
-                <code>09390367327bb800cd1e5d3eea1e25731bd1b0bd01582d6d37055287adbd47c4</code>
-                <button type="button" @click="navigator.clipboard.writeText('09390367327bb800cd1e5d3eea1e25731bd1b0bd01582d6d37055287adbd47c4').then(() => { copied = true; setTimeout(() => copied = false, 1500); })" x-text="copied ? 'Copied!' : 'Copy'"></button>
+                <code>d9693337b70f0a4217bba8ccf0c50d814ff34e90a340a35595bd783253d7eb15</code>
+                <button type="button" @click="navigator.clipboard.writeText('d9693337b70f0a4217bba8ccf0c50d814ff34e90a340a35595bd783253d7eb15').then(() => { copied = true; setTimeout(() => copied = false, 1500); })" x-text="copied ? 'Copied!' : 'Copy'"></button>
               </div>
               <p class="verify">Verify: <code>sha256sum TsundereStation-0.4.0-aarch64.AppImage</code></p>
             </div>

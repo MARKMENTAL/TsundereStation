@@ -596,17 +596,34 @@ impl Collection {
         self.save()
     }
 
-    pub fn thumbnail_for(&self, entry: &GameEntry) -> Option<PathBuf> {
-        if let Some(art) = &entry.box_art {
-            if art.starts_with(&self.root) {
-                let thumbnail = thumbnail_path(&self.root, &entry.id, "boxart");
-                if thumbnail.exists() {
-                    return Some(thumbnail);
+    pub fn artwork_for(&self, entry: &GameEntry) -> Option<PathBuf> {
+        entry
+            .box_art
+            .as_ref()
+            .filter(|path| path.exists())
+            .cloned()
+            .or_else(|| self.thumbnail_for(entry))
+    }
+
+    pub fn box_art_for(&self, entry: &GameEntry) -> Option<PathBuf> {
+        entry
+            .box_art
+            .as_ref()
+            .filter(|path| path.exists())
+            .cloned()
+            .or_else(|| {
+                let art = entry.box_art.as_ref()?;
+                if !art.starts_with(&self.root) {
+                    return None;
                 }
-            }
-            if art.exists() {
-                return Some(art.clone());
-            }
+                let thumbnail = thumbnail_path(&self.root, &entry.id, "boxart");
+                thumbnail.exists().then_some(thumbnail)
+            })
+    }
+
+    pub fn thumbnail_for(&self, entry: &GameEntry) -> Option<PathBuf> {
+        if let Some(art) = self.box_art_for(entry) {
+            return Some(art);
         }
         entry
             .screenshots
@@ -616,6 +633,9 @@ impl Collection {
     }
 
     pub fn screenshot_thumbnail(&self, entry: &GameEntry, screenshot: &Path) -> Option<PathBuf> {
+        if !screenshot.exists() {
+            return None;
+        }
         if screenshot.starts_with(self.root.join("assets").join(&entry.id)) {
             let stem = screenshot.file_stem().and_then(|stem| stem.to_str())?;
             let name = stem.strip_prefix("screenshot-").unwrap_or(stem);
@@ -1082,6 +1102,16 @@ mod tests {
     }
 
     #[test]
+    fn missing_screenshots_do_not_produce_thumbnail_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let collection = Collection::load(dir.path().to_path_buf()).expect("load");
+        let entry = GameEntry::new(Path::new("/games/Game.cue"));
+        assert!(collection
+            .screenshot_thumbnail(&entry, &dir.path().join("missing.jpg"))
+            .is_none());
+    }
+
+    #[test]
     fn rating_assets_are_valid_badges() {
         for rating in Rating::ALL {
             let image = image::load_from_memory(rating.image_bytes()).expect("rating image");
@@ -1190,8 +1220,12 @@ mod tests {
         let id = collection.entries()[0].id.clone();
         let art = write_box_art(&root, &id, &source).expect("art");
         assert!(art.exists());
-        collection.set_box_art(&id, art).expect("set art");
+        collection.set_box_art(&id, art.clone()).expect("set art");
         assert!(collection.entries()[0].box_art.is_some());
+        assert_eq!(
+            collection.artwork_for(&collection.entries()[0]),
+            Some(art.clone())
+        );
         let shot = write_screenshot(&root, &id, &source).expect("shot");
         assert!(shot.exists());
         assert!(collection
@@ -1206,6 +1240,10 @@ mod tests {
         assert!(collection
             .thumbnail_for(collection.entries().iter().next().unwrap())
             .is_some());
+        let mut without_art = collection.entries()[0].clone();
+        without_art.box_art = None;
+        assert!(collection.box_art_for(&without_art).is_none());
+        assert!(collection.artwork_for(&without_art).is_some());
 
         let copied_art = write_box_art(&root, &id, &shot).expect("screenshot as art");
         assert!(copied_art.ends_with("boxart.png"));

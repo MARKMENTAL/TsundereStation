@@ -44,9 +44,9 @@ provided motif. Both assets are embedded in the binary.
 </table>
 
 <p align="center">
-  <img src="tsunderestation-site/assets/collection.png" alt="TsundereStation Game Collection 5 by 5 grid" width="900">
+  <img src="tsunderestation-site/assets/collection.png" alt="TsundereStation Game Collection one-game showcase with a 3D-style case and screenshot filmstrip" width="900">
 </p>
-<p align="center"><em>Game Collection with a 5×5 grid, box art, ratings and game details.</em></p>
+<p align="center"><em>Game Collection showcase with large 3D-style artwork, game details and screenshots.</em></p>
 
 ## Demo
 
@@ -433,9 +433,9 @@ Controller navigation:
 - In the pause menu: D-pad/left stick moves, Cross selects, Circle/PS closes
 - Settings: D-pad/left stick moves through categories and options, Right/Cross enters the content pane, Left/Right changes values, Circle backs out or closes
 - Memory Card Manager: Up/Down walks cards, saves and then the action buttons; Left/Right switches the card list and details; LB/RB switches Local/Import; Cross selects, Circle backs out or closes
-- Game Collection: D-pad/stick moves through the 5×5 grid; LB/RB changes page; Cross launches; Square/Y edits; Circle/Menu returns to the launcher
+- Game Collection: D-pad/stick Left/Right moves through games; LB/RB jumps five games; Up/Down changes focus; Cross launches or activates; Square/Y edits; Circle/Menu returns. In the screenshot viewer, Left/Right cycles screenshots and LB/RB jumps.
 - Controller page: controller input is ignored; use the Back button with mouse or keyboard
-- Keyboard equivalents: arrow keys move, `Enter` selects, `Y` edits a collection entry, `Esc` closes, PageUp/PageDown changes collection page or Memory Card tab
+- Keyboard equivalents: arrow keys move, `Enter` selects, `Y` edits a collection entry, `Esc` closes, PageUp/PageDown jumps five games/screenshots or switches Memory Card tabs
 - In game, RightStick/R3 toggles fast-forward on/off when **R3 fast-forward** is On in the launcher; Off sends R3 back to the emulated controller. Holding `Tab` still fast-forwards temporarily.
 - Player 1 drives the launcher and menus. Player 2 is game-only unless Player 1 is absent, in which case it can navigate as a fallback.
 
@@ -609,6 +609,7 @@ core next to the executable, in the current directory, in
 - `src/screenshot.rs`: JPEG screenshot naming and encoding.
 - `src/clipboard.rs`: persistent X11/Wayland clipboard worker for raw game-frame images.
 - `src/collection.rs`: persistent collection metadata, artwork imports, thumbnails, screenshot matching and ESRB ratings.
+- `src/collection_view.rs`: holographic showcase geometry, animation and screenshot-window helpers.
 - `src/filebrowser.rs`: small built-in file picker.
 - `assets/`: embedded themes, logo, splash motif, ESRB badges and desktop icon.
 - `readme-screenshots/`: README-only game screenshots; the UI images are shared with `tsunderestation-site/assets/`.

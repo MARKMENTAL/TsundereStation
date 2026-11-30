@@ -1,6 +1,7 @@
 mod app;
 mod clipboard;
 mod collection;
+mod collection_view;
 mod config;
 mod emu;
 mod filebrowser;

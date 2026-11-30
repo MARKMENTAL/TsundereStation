@@ -147,9 +147,10 @@ is missing, it emits a placeholder. Do not hand-edit generated files in
 | Path | Responsibility |
 | --- | --- |
 | `src/main.rs` | CLI flags, config load, core discovery, eframe window setup, `--selftest` and `--selftest-hw`. |
-| `src/app.rs` | App state, splash, launcher, game view, pause overlay, full-screen Settings/Controller/Memory Card/Collection pages, file-browser dialog, fast-forward latch and toasts. |
+| `src/app.rs` | App state, splash, launcher, game view, pause overlay, full-screen Settings/Controller/Memory Card/Collection/CollectionViewer pages, file-browser dialog, fast-forward latch and toasts. |
 | `src/clipboard.rs` | Process-lifetime arboard clipboard worker for X11/Wayland image copies. |
 | `src/collection.rs` | Persistent game collection, metadata, artwork imports, thumbnails, screenshot matching and ESRB badges. |
+| `src/collection_view.rs` | Holographic showcase background, perspective game-case geometry and pure navigation/window helpers. |
 | `src/theme.rs` | Theme catalog parsing, `UiTheme` derivation, contrast engine, theme picker rows, custom window headers. |
 | `src/tv_ui.rs` | Large full-width TV rows and controller hints. |
 | `src/filebrowser.rs` | Built-in file browser for games, BIOS images and collection artwork. |
@@ -185,7 +186,8 @@ Startup flows roughly like this:
 5. `App::new()` loads the core, loads the theme catalog, applies the selected
    theme, and starts the emulation worker.
 6. `App` renders the splash, launcher, game view, pause overlay, full-screen
-   Settings/Controller/Memory Card/Collection pages, and the file-browser dialog.
+   Settings/Controller/Memory Card/Collection/CollectionViewer pages, and the
+   file-browser dialog.
 
 Emulation runs on a worker thread. Video frames are handed to the egui texture
 through `HostState`; audio goes through the shared SDL callback. Input is mapped
@@ -316,19 +318,24 @@ works with both the software and hardware renderers.
 - The Memory Card Manager opens from the launcher and uses the same custom
   accent header as Settings. Keep one outer scroll area for its details pane;
   nesting save-list and detail scroll areas makes lower controls unreliable.
-- The Game Collection is a full-screen 5×5 paged grid. Every successful launch
+- The Game Collection is a full-screen one-game showcase. Every successful launch
   records the game in `collection.toml`; the existing last/recent games migrate
   exactly once, tracked by `history_migrated` so a selected-but-never-booted game
   is not imported on a later start. Collection artwork lives under the XDG data
   directory, not in config. Imports, thumbnail decoding and screenshot matching
-  run on the collection worker; the texture cache is pruned to the visible page.
+  run on the collection worker; the texture cache retains only the current and
+  adjacent covers, visible filmstrip/editor images and the active viewer image.
+  Leaving the collection for the launcher/game clears it. The dedicated
+  `CollectionViewer` screen stores the entry ID and screenshot path. The hero
+  case is square like a PS1 jewel case and maps the entire cover edge to edge;
+  do not crop portrait artwork to the old 203:285 case shape.
 - Collection entries are keyed by a stable FNV-1a hash of the normalized game
   path. Do not replace this with `DefaultHasher`; collection IDs must survive
   Rust upgrades. Existing F12 screenshots are matched by sanitized filename
   stem and title.
 - Rating labels are original transparent 406×570 PNGs (203:285) with white
-  lettering and a distressed black outline. Keep that aspect ratio in the grid
-  and editor; do not replace them with crops from `game-ratings.jpeg`.
+  lettering and a distressed black outline. Keep that aspect ratio in the showcase
+  panel and editor; do not replace them with crops from `game-ratings.jpeg`.
 - `startup_screen` is `launcher` or `collection`. CLI `--game`/`--boot-bios`
   override it. The launcher exposes a Startup screen toggle.
 - `F12` takes a JPEG screenshot of the game frame. The pause menu also exposes
@@ -637,8 +644,9 @@ Visual checklist for UI changes:
 - Burgundy on Black repaired text.
 - An external theme loaded from `~/.config/tsunderestation/themes.toml`.
 - Settings/Controller/Memory Card page headers and Back buttons; file-browser dialog header and close button.
-- Game Collection startup screen, 5×5 paging, controller launch/edit navigation,
-  artwork/rating display, metadata persistence and screenshot matching.
+- Game Collection startup screen, one-game showcase traversal, controller
+  launch/edit navigation, screenshot viewer, artwork/rating display, metadata
+  persistence and screenshot matching.
 - Launcher R3 fast-forward On reserves R3 for fast-forward; Off restores R3 to
   the emulated pad. Tab still holds fast-forward. Pause-menu Copy screenshot
   places a raw image on the X11/Wayland clipboard.
