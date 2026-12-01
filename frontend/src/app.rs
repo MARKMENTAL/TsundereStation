@@ -153,22 +153,8 @@ impl LauncherItem {
 enum CollectionFocus {
     AddGame,
     Showcase,
-    Action(usize),
     Screenshot(usize),
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CollectionAction {
-    Launch,
-    Screenshots,
-    Edit,
-}
-
-const COLLECTION_ACTIONS: [CollectionAction; 3] = [
-    CollectionAction::Launch,
-    CollectionAction::Screenshots,
-    CollectionAction::Edit,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CollectionEditAction {
@@ -1178,7 +1164,8 @@ impl App {
                 | NavAction::Right
                 | NavAction::PrevTab
                 | NavAction::NextTab
-                | NavAction::Edit => {}
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             }
             return;
         }
@@ -1204,7 +1191,7 @@ impl App {
                 self.quick_slot = (self.quick_slot + 1) % 10;
             }
             NavAction::Cancel => self.close_overlay(),
-            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit | NavAction::Screenshots => {}
             NavAction::Confirm => {
                 let action = actions[self.menu_selection].0;
                 self.activate_overlay_action(action, ctx);
@@ -1962,7 +1949,11 @@ impl App {
                 let item = items[self.launcher_focus];
                 self.activate_launcher_item(item, ctx);
             }
-            NavAction::Cancel | NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+            NavAction::Cancel
+            | NavAction::PrevTab
+            | NavAction::NextTab
+            | NavAction::Edit
+            | NavAction::Screenshots => {}
         }
     }
 
@@ -2488,7 +2479,11 @@ impl App {
                         self.settings_content_focus = 0;
                     }
                 }
-                NavAction::Left | NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                NavAction::Left
+                | NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
                 NavAction::Cancel => self.back_page(),
             },
             SettingsPane::Content => {
@@ -2510,7 +2505,10 @@ impl App {
                     NavAction::Left => self.adjust_settings_entry(-1),
                     NavAction::Right => self.adjust_settings_entry(1),
                     NavAction::Confirm => self.activate_settings_entry(ctx),
-                    NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                    NavAction::PrevTab
+                    | NavAction::NextTab
+                    | NavAction::Edit
+                    | NavAction::Screenshots => {}
                     NavAction::Cancel => self.settings_pane = SettingsPane::Sidebar,
                 }
             }
@@ -3736,7 +3734,7 @@ impl App {
             focus: 0,
             screenshot_selected,
         });
-        self.collection_focus = CollectionFocus::Action(2);
+        self.collection_focus = CollectionFocus::Showcase;
         self.open_page(Screen::CollectionEdit);
     }
 
@@ -3751,16 +3749,12 @@ impl App {
             NavAction::NextTab => self.change_collection_selection(COLLECTION_JUMP),
             NavAction::Cancel => self.back_page(),
             NavAction::Edit => self.open_collection_editor(),
+            NavAction::Screenshots => self.open_collection_screenshots(),
             NavAction::Confirm => match self.collection_focus {
                 CollectionFocus::AddGame => self.open_collection_game_browser(),
                 CollectionFocus::Showcase => {
                     if let Some(entry) = self.collection_selected_entry() {
                         self.launch_collection_entry(&entry);
-                    }
-                }
-                CollectionFocus::Action(index) => {
-                    if let Some(action) = COLLECTION_ACTIONS.get(index).copied() {
-                        self.activate_collection_action(action);
                     }
                 }
                 CollectionFocus::Screenshot(index) => {
@@ -3774,26 +3768,18 @@ impl App {
             NavAction::Up => match self.collection_focus {
                 CollectionFocus::AddGame => {}
                 CollectionFocus::Showcase => self.collection_focus = CollectionFocus::AddGame,
-                CollectionFocus::Action(_) => self.collection_focus = CollectionFocus::Showcase,
-                CollectionFocus::Screenshot(_) => {
-                    self.collection_focus = CollectionFocus::Action(COLLECTION_ACTIONS.len() - 1);
-                }
+                CollectionFocus::Screenshot(_) => self.collection_focus = CollectionFocus::Showcase,
             },
             NavAction::Down => match self.collection_focus {
                 CollectionFocus::AddGame if has_entries => {
                     self.collection_focus = CollectionFocus::Showcase;
                 }
-                CollectionFocus::Showcase if has_entries => {
-                    self.collection_focus = CollectionFocus::Action(0);
+                CollectionFocus::Showcase if screenshot_count > 0 => {
+                    self.collection_focus = CollectionFocus::Screenshot(
+                        self.collection_screenshot_selected
+                            .min(screenshot_count - 1),
+                    );
                 }
-                CollectionFocus::Action(index) if index + 1 < COLLECTION_ACTIONS.len() => {
-                    self.collection_focus = CollectionFocus::Action(index + 1);
-                }
-                CollectionFocus::Action(index) if screenshot_count > 0 => {
-                    self.collection_focus =
-                        CollectionFocus::Screenshot(self.collection_screenshot_selected);
-                }
-                CollectionFocus::Action(_) => {}
                 CollectionFocus::Screenshot(_)
                 | CollectionFocus::Showcase
                 | CollectionFocus::AddGame => {}
@@ -3811,27 +3797,19 @@ impl App {
         }
     }
 
-    fn activate_collection_action(&mut self, action: CollectionAction) {
+    fn open_collection_screenshots(&mut self) {
         let Some(entry) = self.collection_selected_entry() else {
             return;
         };
-        match action {
-            CollectionAction::Launch => self.launch_collection_entry(&entry),
-            CollectionAction::Screenshots => {
-                if let Some(path) = entry
-                    .screenshots
-                    .get(self.collection_screenshot_selected)
-                    .or_else(|| entry.screenshots.first())
-                    .cloned()
-                {
-                    self.open_collection_viewer(&entry.id, path);
-                } else {
-                    self.open_collection_image_browser(BrowsePurpose::CollectionScreenshot(
-                        entry.id,
-                    ));
-                }
-            }
-            CollectionAction::Edit => self.open_collection_editor(),
+        if let Some(path) = entry
+            .screenshots
+            .get(self.collection_screenshot_selected)
+            .or_else(|| entry.screenshots.first())
+            .cloned()
+        {
+            self.open_collection_viewer(&entry.id, path);
+        } else {
+            self.open_collection_image_browser(BrowsePurpose::CollectionScreenshot(entry.id));
         }
     }
 
@@ -3908,7 +3886,11 @@ impl App {
                     self.prune_collection_texture_cache();
                 }
             }
-            NavAction::Confirm | NavAction::Edit | NavAction::Up | NavAction::Down => {}
+            NavAction::Confirm
+            | NavAction::Edit
+            | NavAction::Screenshots
+            | NavAction::Up
+            | NavAction::Down => {}
         }
     }
 
@@ -3955,7 +3937,7 @@ impl App {
                 self.collection_edit = None;
                 self.back_page();
             }
-            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+            NavAction::PrevTab | NavAction::NextTab | NavAction::Edit | NavAction::Screenshots => {}
         }
         self.prune_collection_texture_cache();
     }
@@ -4118,8 +4100,8 @@ impl App {
         let mut add_game = false;
         let mut game_delta = 0i32;
         let mut screenshot_delta = 0i32;
-        let mut action_index = None;
         let mut clicked_screenshot = None;
+        let mut launch_showcase = false;
 
         egui::CentralPanel::default().show(ui, |ui| {
             if theme::page_header(ui, "Game Collection", &self.ui_theme) {
@@ -4180,7 +4162,7 @@ impl App {
                 };
 
                 let stage_height = (ui.available_height() - 176.0).max(240.0);
-                let stage_width = (ui.available_width() * 0.46).clamp(340.0, 600.0);
+                let stage_width = (ui.available_width() * 0.58).clamp(420.0, 760.0);
                 ui.horizontal_top(|ui| {
                     let (_, stage_rect) =
                         ui.allocate_space(egui::vec2(stage_width, stage_height));
@@ -4207,6 +4189,9 @@ impl App {
                     );
                     if stage_response.clicked() {
                         self.collection_focus = CollectionFocus::Showcase;
+                    }
+                    if stage_response.double_clicked() {
+                        launch_showcase = true;
                     }
                     if total > 1 {
                         let nav_width = 54.0;
@@ -4273,7 +4258,7 @@ impl App {
                     panel_ui.set_width((panel_width - 36.0).max(240.0));
                     {
                         let ui = &mut panel_ui;
-                        let content_height = (stage_height - 192.0).max(68.0);
+                        let content_height = (stage_height - 36.0).max(100.0);
                         egui::ScrollArea::vertical()
                             .id_salt("collection-showcase-panel")
                             .max_height(content_height)
@@ -4304,7 +4289,7 @@ impl App {
                                                     self.collection_rating_texture(&ctx, rating)
                                                 {
                                                     let (_, rect) = ui
-                                                        .allocate_space(rating_badge_size(42.0));
+                                                        .allocate_space(rating_badge_size(52.0));
                                                     paint_texture_fit(ui, &texture, rect);
                                                 }
                                             }
@@ -4336,30 +4321,6 @@ impl App {
                                     }
                                 }
                             });
-                        ui.add_space(6.0);
-                        for (index, action) in COLLECTION_ACTIONS.iter().copied().enumerate() {
-                            let focused =
-                                self.collection_focus == CollectionFocus::Action(index);
-                            let label = match action {
-                                CollectionAction::Launch => "Launch",
-                                CollectionAction::Screenshots
-                                    if entry.screenshots.is_empty() =>
-                                {
-                                    "Add screenshots…"
-                                }
-                                CollectionAction::Screenshots => "Screenshots",
-                                CollectionAction::Edit => "Edit",
-                            };
-                            let response = ui.add_sized(
-                                egui::vec2((panel_width - 36.0).max(220.0), 46.0),
-                                egui::Button::new(label),
-                            );
-                            focus_ring(ui, response.rect, focused, &self.ui_theme);
-                            if response.clicked() {
-                                self.collection_focus = CollectionFocus::Action(index);
-                                action_index = Some(index);
-                            }
-                        }
                     }
                 });
 
@@ -4383,7 +4344,7 @@ impl App {
                     });
                 });
                 if entry.screenshots.is_empty() {
-                    ui.weak("No screenshots yet. Use Add screenshots… to import them.");
+                    ui.weak("No screenshots yet. Press Triangle/Y to add them.");
                 } else {
                     ui.horizontal(|ui| {
                         for index in screenshot_window(
@@ -4438,11 +4399,16 @@ impl App {
                         }
                     });
                 }
-                controller_hint(
-                    ui,
-                    "Left/Right: game  ·  LB/RB: jump  ·  Cross: launch  ·  Square/Y: edit  ·  Circle: back",
-                    &self.ui_theme,
-                );
+                let hint = match self.collection_focus {
+                    CollectionFocus::AddGame => "Cross: add game  ·  Circle/Menu: back",
+                    CollectionFocus::Screenshot(_) => {
+                        "Left/Right: screenshot  ·  Up: showcase  ·  Cross: open  ·  Circle: back"
+                    }
+                    CollectionFocus::Showcase => {
+                        "Left/Right: game  ·  LB/RB: jump  ·  Cross: launch  ·  Square/X: edit  ·  Triangle/Y: screenshots  ·  Circle: back"
+                    }
+                };
+                controller_hint(ui, hint, &self.ui_theme);
             });
         });
 
@@ -4462,9 +4428,9 @@ impl App {
         }
         if add_game {
             self.open_collection_game_browser();
-        } else if let Some(index) = action_index {
-            if let Some(action) = COLLECTION_ACTIONS.get(index).copied() {
-                self.activate_collection_action(action);
+        } else if launch_showcase {
+            if let Some(entry) = self.collection_selected_entry() {
+                self.launch_collection_entry(&entry);
             }
         }
     }
@@ -5435,8 +5401,10 @@ fn key_to_nav(ctx: &egui::Context) -> Option<NavAction> {
         Some(NavAction::Confirm)
     } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         Some(NavAction::Cancel)
-    } else if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+    } else if ctx.input(|i| i.key_pressed(egui::Key::E)) {
         Some(NavAction::Edit)
+    } else if ctx.input(|i| i.key_pressed(egui::Key::Y)) {
+        Some(NavAction::Screenshots)
     } else if ctx.input(|i| i.key_pressed(egui::Key::PageUp)) {
         Some(NavAction::PrevTab)
     } else if ctx.input(|i| i.key_pressed(egui::Key::PageDown)) {
@@ -5609,18 +5577,6 @@ mod tests {
         assert_eq!(next_collection_index(9, 0, -1), 8);
         assert_eq!(next_collection_index(9, 8, 1), 0);
         assert_eq!(next_collection_index(9, 4, COLLECTION_JUMP), 0);
-    }
-
-    #[test]
-    fn collection_actions_match_the_showcase_panel() {
-        assert_eq!(
-            COLLECTION_ACTIONS,
-            [
-                CollectionAction::Launch,
-                CollectionAction::Screenshots,
-                CollectionAction::Edit,
-            ]
-        );
     }
 
     #[test]

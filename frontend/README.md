@@ -433,9 +433,9 @@ Controller navigation:
 - In the pause menu: D-pad/left stick moves, Cross selects, Circle/PS closes
 - Settings: D-pad/left stick moves through categories and options, Right/Cross enters the content pane, Left/Right changes values, Circle backs out or closes
 - Memory Card Manager: Up/Down walks cards, saves and then the action buttons; Left/Right switches the card list and details; LB/RB switches Local/Import; Cross selects, Circle backs out or closes
-- Game Collection: D-pad/stick Left/Right moves through games; LB/RB jumps five games; Up/Down changes focus; Cross launches or activates; Square/Y edits; Circle/Menu returns. In the screenshot viewer, Left/Right cycles screenshots and LB/RB jumps.
+- Game Collection: D-pad/stick Left/Right moves through games; LB/RB jumps five games; Up/Down changes focus; Cross launches; Square/X edits; Triangle/Y opens screenshots; Circle/Menu returns. Double-clicking the case launches it, and clicking a screenshot thumbnail opens the viewer.
 - Controller page: controller input is ignored; use the Back button with mouse or keyboard
-- Keyboard equivalents: arrow keys move, `Enter` selects, `Y` edits a collection entry, `Esc` closes, PageUp/PageDown jumps five games/screenshots or switches Memory Card tabs
+- Keyboard equivalents: arrow keys move, `Enter` selects, `E` edits a collection entry, `Y` opens screenshots, `Esc` closes, PageUp/PageDown jumps five games/screenshots or switches Memory Card tabs
 - In game, RightStick/R3 toggles fast-forward on/off when **R3 fast-forward** is On in the launcher; Off sends R3 back to the emulated controller. Holding `Tab` still fast-forwards temporarily.
 - Player 1 drives the launcher and menus. Player 2 is game-only unless Player 1 is absent, in which case it can navigate as a fallback.
 

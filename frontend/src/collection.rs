@@ -1126,6 +1126,30 @@ mod tests {
             assert!(rgba.pixels().any(|pixel| {
                 pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 255
             }));
+            let mut min_x = rgba.width();
+            let mut min_y = rgba.height();
+            let mut max_x = 0;
+            let mut max_y = 0;
+            for (x, y, pixel) in rgba.enumerate_pixels() {
+                if pixel[3] > 0 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+            assert!(min_x >= 12, "{} left margin", rating.short_label());
+            assert!(min_y >= 12, "{} top margin", rating.short_label());
+            assert!(
+                rgba.width() - 1 - max_x >= 12,
+                "{} right margin",
+                rating.short_label()
+            );
+            assert!(
+                rgba.height() - 1 - max_y >= 12,
+                "{} bottom margin",
+                rating.short_label()
+            );
         }
     }
 

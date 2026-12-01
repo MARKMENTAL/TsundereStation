@@ -128,17 +128,17 @@ is missing, it emits a placeholder. Do not hand-edit generated files in
 
 ## Version and artifact policy
 
-- Current version: **0.4.0**.
+- Current version: **0.4.1**.
 - Do not bump the version for ordinary fixes or documentation changes unless
   explicitly asked.
 - Do not rename the AppImage major/minor path casually. Rebuild the existing
   version in place for fixes.
 - After rebuilding, report the new SHA256 of both
-  `dist/TsundereStation-0.4.0-x86_64.AppImage` and
-  `dist/TsundereStation-0.4.0-aarch64.AppImage`.
+  `dist/TsundereStation-0.4.1-x86_64.AppImage` and
+  `dist/TsundereStation-0.4.1-aarch64.AppImage`.
 - Generated release files use tag `v<version>`, e.g.
-  `TsundereStation-v0.4.0-SHA256SUMS.txt` and
-  `TsundereStation-v0.4.0-release.md`. Upload both AppImages and the checksum
+  `TsundereStation-v0.4.1-SHA256SUMS.txt` and
+  `TsundereStation-v0.4.1-release.md`. Upload both AppImages and the checksum
   file manually; paste the release draft as GitHub release notes.
 - Documentation-only changes do not require rebuilding the AppImage.
 
@@ -318,24 +318,29 @@ works with both the software and hardware renderers.
 - The Memory Card Manager opens from the launcher and uses the same custom
   accent header as Settings. Keep one outer scroll area for its details pane;
   nesting save-list and detail scroll areas makes lower controls unreliable.
-- The Game Collection is a full-screen one-game showcase. Every successful launch
-  records the game in `collection.toml`; the existing last/recent games migrate
-  exactly once, tracked by `history_migrated` so a selected-but-never-booted game
-  is not imported on a later start. Collection artwork lives under the XDG data
-  directory, not in config. Imports, thumbnail decoding and screenshot matching
-  run on the collection worker; the texture cache retains only the current and
-  adjacent covers, visible filmstrip/editor images and the active viewer image.
-  Leaving the collection for the launcher/game clears it. The dedicated
-  `CollectionViewer` screen stores the entry ID and screenshot path. The hero
-  case is square like a PS1 jewel case and maps the entire cover edge to edge;
-  do not crop portrait artwork to the old 203:285 case shape.
+- The Game Collection is a full-screen one-game showcase. Cross launches,
+  Square/X edits and Triangle/Y opens screenshots or the Add screenshots picker.
+  Do not re-add the old Launch/Screenshots/Edit action button stack. Every
+  successful launch records the game in `collection.toml`; the existing
+  last/recent games migrate exactly once, tracked by `history_migrated` so a
+  selected-but-never-booted game is not imported on a later start. Collection
+  artwork lives under the XDG data directory, not in config. Imports, thumbnail
+  decoding and screenshot matching run on the collection worker; the texture
+  cache retains only the current and adjacent covers, visible filmstrip/editor
+  images and the active viewer image. Leaving the collection for the
+  launcher/game clears it. The dedicated `CollectionViewer` screen stores the
+  entry ID and screenshot path. The hero case is square like a PS1 jewel case
+  and maps the entire cover edge to edge; do not crop portrait artwork to the
+  old 203:285 case shape.
 - Collection entries are keyed by a stable FNV-1a hash of the normalized game
   path. Do not replace this with `DefaultHasher`; collection IDs must survive
   Rust upgrades. Existing F12 screenshots are matched by sanitized filename
   stem and title.
 - Rating labels are original transparent 406×570 PNGs (203:285) with white
-  lettering and a distressed black outline. Keep that aspect ratio in the showcase
-  panel and editor; do not replace them with crops from `game-ratings.jpeg`.
+  lettering. Their solid black keyline dissolves outward into sparse pixel
+  blocks inspired by 1996 ESRB boxart labels. Keep that aspect ratio in the
+  showcase panel and editor; do not replace them with crops from
+  `game-ratings.jpeg`.
 - `startup_screen` is `launcher` or `collection`. CLI `--game`/`--boot-bios`
   override it. The launcher exposes a Startup screen toggle.
 - `F12` takes a JPEG screenshot of the game frame. The pause menu also exposes
@@ -644,9 +649,9 @@ Visual checklist for UI changes:
 - Burgundy on Black repaired text.
 - An external theme loaded from `~/.config/tsunderestation/themes.toml`.
 - Settings/Controller/Memory Card page headers and Back buttons; file-browser dialog header and close button.
-- Game Collection startup screen, one-game showcase traversal, controller
-  launch/edit navigation, screenshot viewer, artwork/rating display, metadata
-  persistence and screenshot matching.
+- Game Collection startup screen, one-game showcase traversal, Square/X edit,
+  Triangle/Y screenshots, Cross launch, screenshot viewer, artwork/rating
+  display, metadata persistence and screenshot matching.
 - Launcher R3 fast-forward On reserves R3 for fast-forward; Off restores R3 to
   the emulated pad. Tab still holds fast-forward. Pause-menu Copy screenshot
   places a raw image on the X11/Wayland clipboard.
@@ -677,8 +682,8 @@ For AppImage changes, build both architectures and run their selftests:
 
 ```sh
 ./packaging/build-appimage.sh --arch all --skip-build
-sha256sum dist/TsundereStation-0.4.0-x86_64.AppImage
-sha256sum dist/TsundereStation-0.4.0-aarch64.AppImage
+sha256sum dist/TsundereStation-0.4.1-x86_64.AppImage
+sha256sum dist/TsundereStation-0.4.1-aarch64.AppImage
 ```
 
 ## Change checklist

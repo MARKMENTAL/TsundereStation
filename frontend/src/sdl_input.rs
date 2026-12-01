@@ -32,6 +32,7 @@ pub enum NavAction {
     PrevTab,
     NextTab,
     Edit,
+    Screenshots,
 }
 
 struct PlayerSlot {
@@ -82,7 +83,7 @@ pub struct SdlState {
     fast_forward_pressed: bool,
     suppress_input: bool,
     suppress_deadline: Option<Instant>,
-    nav_prev: [bool; 9],
+    nav_prev: [bool; 10],
     nav_repeat_at: Option<Instant>,
     // Keep the subsystem/device handles alive and drop them before SDL_Quit.
     _audio_device: Option<AudioDevice<RingAudio>>,
@@ -168,7 +169,7 @@ impl SdlState {
             fast_forward_pressed: false,
             suppress_input: false,
             suppress_deadline: None,
-            nav_prev: [false; 9],
+            nav_prev: [false; 10],
             nav_repeat_at: None,
         };
         state.refresh_controllers();
@@ -482,22 +483,23 @@ impl SdlState {
 
     /// Edge-triggered navigation for frontend pages. D-pad and left stick
     /// move, Cross (SDL A) confirms, Circle (SDL B) cancels, LB/RB changes
-    /// tabs/pages, and Square/Y (SDL X/Y) requests editing. Held directions
-    /// repeat after a short delay. Input suppression also consumes navigation
-    /// until the dismissing press is released.
+    /// tabs/pages, Square (SDL X) requests editing, and Triangle (SDL Y)
+    /// requests screenshots. Held directions repeat after a short delay. Input
+    /// suppression also consumes navigation until the dismissing press is
+    /// released.
     pub fn poll_menu_nav(&mut self, active: bool) -> Vec<NavAction> {
         if !active {
-            self.nav_prev = [false; 9];
+            self.nav_prev = [false; 10];
             self.nav_repeat_at = None;
             return Vec::new();
         }
         let Some(player) = self.ui_player() else {
-            self.nav_prev = [false; 9];
+            self.nav_prev = [false; 10];
             self.nav_repeat_at = None;
             return Vec::new();
         };
         let Some(controller) = self.players[player].controller.as_ref() else {
-            self.nav_prev = [false; 9];
+            self.nav_prev = [false; 10];
             self.nav_repeat_at = None;
             return Vec::new();
         };
@@ -510,7 +512,8 @@ impl SdlState {
             controller.button(Button::B),
             controller.button(Button::LeftShoulder),
             controller.button(Button::RightShoulder),
-            controller.button(Button::X) || controller.button(Button::Y),
+            controller.button(Button::X),
+            controller.button(Button::Y),
         ];
         if self.suppress_input {
             self.nav_prev = state;
@@ -527,11 +530,12 @@ impl SdlState {
             NavAction::PrevTab,
             NavAction::NextTab,
             NavAction::Edit,
+            NavAction::Screenshots,
         ];
         let now = Instant::now();
         let mut out = Vec::new();
         let repeat_due = self.nav_repeat_at.map(|t| now >= t).unwrap_or(false);
-        for i in 0..9 {
+        for i in 0..10 {
             if state[i] && !self.nav_prev[i] {
                 out.push(actions[i]);
                 if i < 4 {

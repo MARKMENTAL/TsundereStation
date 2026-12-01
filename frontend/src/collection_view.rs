@@ -67,9 +67,9 @@ pub fn draw_stage(
     painter.rect_filled(rect, CornerRadius::same(14), theme.background);
     draw_abstract_background(ui, rect, theme, time);
 
-    let case_size = (rect.height() * 0.72)
-        .min(rect.width() * 0.62)
-        .clamp(190.0, 390.0);
+    let case_size = (rect.height() * 0.82)
+        .min(rect.width() * 0.72)
+        .clamp(220.0, 430.0);
     let case_width = case_size;
     let case_height = case_size / CASE_ASPECT;
     let float_y = time.sin() * 4.0;

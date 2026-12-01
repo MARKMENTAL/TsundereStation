@@ -260,7 +260,8 @@ impl MemoryCardManager {
                 | NavAction::Down
                 | NavAction::PrevTab
                 | NavAction::NextTab
-                | NavAction::Edit => {}
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             }
             return false;
         }
@@ -320,7 +321,10 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Tabs;
                     self.focus_index = self.tab_index();
                 }
-                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             },
             FocusPane::Tabs => match nav {
                 NavAction::Left | NavAction::Right => {
@@ -339,7 +343,10 @@ impl MemoryCardManager {
                     self.focus_index = 0;
                 }
                 NavAction::Cancel => return true,
-                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             },
             FocusPane::Cards => match nav {
                 NavAction::Up => {
@@ -374,7 +381,10 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Tabs;
                     self.focus_index = self.tab_index();
                 }
-                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             },
             FocusPane::Details => match nav {
                 NavAction::Up => {
@@ -418,7 +428,10 @@ impl MemoryCardManager {
                     self.focus_pane = FocusPane::Cards;
                     self.focus_index = 0;
                 }
-                NavAction::PrevTab | NavAction::NextTab | NavAction::Edit => {}
+                NavAction::PrevTab
+                | NavAction::NextTab
+                | NavAction::Edit
+                | NavAction::Screenshots => {}
             },
         }
         false

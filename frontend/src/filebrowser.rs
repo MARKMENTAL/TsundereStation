@@ -143,7 +143,8 @@ impl FileBrowser {
             | NavAction::Right
             | NavAction::PrevTab
             | NavAction::NextTab
-            | NavAction::Edit => {}
+            | NavAction::Edit
+            | NavAction::Screenshots => {}
             NavAction::Confirm => {
                 let (path, _name, is_dir) = self.entries[self.focus].clone();
                 if is_dir {
